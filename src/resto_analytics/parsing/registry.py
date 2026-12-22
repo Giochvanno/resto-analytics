@@ -12,12 +12,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+from resto_analytics.domain.cashflow import CashFlowReport
 from resto_analytics.domain.models import SalesReport
-from resto_analytics.parsing import iiko_olap, iiko_sales
+from resto_analytics.parsing import iiko_cashflow, iiko_olap, iiko_sales
 from resto_analytics.parsing.common import iter_sheets
 from resto_analytics.parsing.errors import ParseError
 
-RowsParser = Callable[[Sequence[Sequence[object]], str], SalesReport | None]
+AnyReport = SalesReport | CashFlowReport
+"""Что угодно, что умеем читать: продажи или движение денег."""
+RowsParser = Callable[[Sequence[Sequence[object]], str], AnyReport | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,12 +31,13 @@ class Format:
 
 
 KNOWN_FORMATS: tuple[Format, ...] = (
+    Format(iiko_cashflow.FORMAT_ID, "Отчет о движении денежных средств", iiko_cashflow.parse_rows),
     Format(iiko_olap.FORMAT_ID, "OLAP-отчёт по продажам по складам", iiko_olap.parse_rows),
     Format(iiko_sales.FORMAT_ID, "Отчет о продажах", iiko_sales.parse_rows),
 )
 
 
-def parse_report(source: bytes | BinaryIO | Path) -> SalesReport:
+def parse_report(source: bytes | BinaryIO | Path) -> AnyReport:
     """Определяет формат выгрузки iiko и читает её. Бросает ParseError с понятным текстом."""
     for sheet in iter_sheets(source):
         for fmt in KNOWN_FORMATS:
@@ -43,6 +47,6 @@ def parse_report(source: bytes | BinaryIO | Path) -> SalesReport:
     known = ", ".join(f"«{f.title}»" for f in KNOWN_FORMATS)
     raise ParseError(
         f"Не узнал формат отчёта. Сейчас понимаю выгрузки iiko: {known}. "
-        "Нужны столбцы «Категория» или «Группа», «Выручка» (или «Сумма со скидкой») "
-        "и «Себестоимость»."
+        "Для продаж нужны столбцы «Категория» или «Группа», «Выручка» (или «Сумма со скидкой») "
+        "и «Себестоимость»; для движения денег — «Статья ДДС 1-ого уровня» и «Приход/Расход»."
     )

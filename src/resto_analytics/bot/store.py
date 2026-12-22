@@ -13,7 +13,7 @@ from itertools import count
 from typing import Protocol
 
 from resto_analytics.config import MarginBase
-from resto_analytics.domain.models import SalesReport
+from resto_analytics.parsing.registry import AnyReport
 
 DEFAULT_MAX_CHATS = 100
 
@@ -22,7 +22,8 @@ DEFAULT_MAX_CHATS = 100
 class StoredReport:
     report_id: int
     """Номер загрузки: по нему кнопки под старыми сообщениями понимают, что отчёт уже другой."""
-    report: SalesReport
+    report: AnyReport
+    """Продажи или движение денег — экран бот выбирает по виду отчёта."""
     filename: str
     margin_base: MarginBase
 
@@ -31,7 +32,7 @@ class ReportStore(Protocol):
     def get(self, chat_id: int) -> StoredReport | None: ...
 
     def save(
-        self, chat_id: int, report: SalesReport, filename: str, margin_base: MarginBase
+        self, chat_id: int, report: AnyReport, filename: str, margin_base: MarginBase
     ) -> StoredReport:
         """Сохраняет новую загрузку и выдаёт ей номер."""
         ...
@@ -58,7 +59,7 @@ class InMemoryReportStore:
         return stored
 
     def save(
-        self, chat_id: int, report: SalesReport, filename: str, margin_base: MarginBase
+        self, chat_id: int, report: AnyReport, filename: str, margin_base: MarginBase
     ) -> StoredReport:
         stored = StoredReport(next(self._ids), report, filename, margin_base)
         self._items[chat_id] = stored

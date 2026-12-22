@@ -1,4 +1,4 @@
-"""Проверка на настоящей выгрузке iiko.
+"""Проверка на настоящей выгрузке iiko — продажи или движение денег.
 
 Реальный файл в репозиторий не кладём (там деньги ресторана). Запуск локально:
 
@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from resto_analytics.export.excel import write_summary_xlsx
-from resto_analytics.service import summarize
+from resto_analytics.reports.cashflow import CashFlowSummary, CashIssueKind
+from resto_analytics.service import analyze, to_excel
 
 REAL_FILE = os.environ.get("RESTO_REAL_FILE")
 
@@ -28,7 +28,16 @@ def real_bytes() -> bytes:
 
 
 def test_real_export_reconciles_with_its_own_total(real_bytes: bytes) -> None:
-    summary = summarize(real_bytes)
+    summary = analyze(real_bytes)
+    if isinstance(summary, CashFlowSummary):
+        # формула владельца по каждому счёту + итоги статей и остатков совпадают с файлом
+        assert summary.balances_ok
+        file_checks = {CashIssueKind.ARTICLE_MISMATCH, CashIssueKind.TOTAL_MISMATCH}
+        assert not [i for i in summary.issues if i.kind in file_checks]
+        assert summary.total.income - summary.total.expense == (
+            summary.real_income - summary.real_expense
+        )
+        return
     assert summary.line_count > 0
     assert summary.reconciliation is not None, "в выгрузке нет строки «Итого»"
     assert summary.reconciliation.ok
@@ -36,4 +45,4 @@ def test_real_export_reconciles_with_its_own_total(real_bytes: bytes) -> None:
 
 
 def test_real_export_builds_excel(real_bytes: bytes) -> None:
-    assert write_summary_xlsx(summarize(real_bytes))[:2] == b"PK"
+    assert to_excel(analyze(real_bytes)).content[:2] == b"PK"

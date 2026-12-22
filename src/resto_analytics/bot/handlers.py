@@ -14,6 +14,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
 from resto_analytics.bot.answers import SEND_FILE, QuestionAnswerer
+from resto_analytics.bot.cash_views import CashAction, CashNav, cash_overview_view, cash_view_for
 from resto_analytics.bot.store import ReportStore, StoredReport
 from resto_analytics.bot.views import (
     HELP_TEXT,
@@ -29,17 +30,20 @@ from resto_analytics.bot.views import (
     points_view,
 )
 from resto_analytics.config import MarginBase, SummaryConfig
-from resto_analytics.export.excel import summary_filename, write_summary_xlsx
+from resto_analytics.domain.cashflow import CashFlowReport
+from resto_analytics.domain.models import SalesReport
 from resto_analytics.parsing.errors import ParseError
 from resto_analytics.parsing.registry import parse_report
+from resto_analytics.reports.cashflow import CashFlowSummary, build_cashflow_summary
 from resto_analytics.reports.group_summary import SalesSummary, build_group_summary
+from resto_analytics.service import to_excel
 
 logger = logging.getLogger(__name__)
 
 XLSX_SUFFIXES = (".xlsx", ".xlsm")
 OLD_XLS = "Это старый формат .xls. Выгрузите отчёт из iiko в .xlsx и пришлите ещё раз."
-NOT_EXCEL = "Нужен файл Excel (.xlsx) — выгрузка «Отчет о продажах» из iiko."
-TOO_BIG = "Файл больше {limit:g} МБ. Это точно отчёт о продажах?"
+NOT_EXCEL = "Нужен файл Excel (.xlsx) — выгрузка отчёта из iiko."
+TOO_BIG = "Файл больше {limit:g} МБ. Это точно выгрузка отчёта из iiko?"
 CANT_READ = "Не получилось прочитать файл.\n\n{error}"
 EXPIRED = "Отчёт уже не в памяти бота. Пришлите файл ещё раз."
 STALE = "Это кнопки старого отчёта. Используйте последний обзор."
@@ -54,6 +58,7 @@ def build_router() -> Router:
     router.message.register(on_text, F.text)
     router.message.register(on_other)
     router.callback_query.register(on_nav, Nav.filter())
+    router.callback_query.register(on_cash, CashNav.filter())
     return router
 
 
@@ -98,16 +103,29 @@ async def on_document(
     previous = store.get(message.chat.id)
     base = previous.margin_base if previous else config.margin_base
     stored = store.save(message.chat.id, report, name, base)
-    summary = _summary(stored, config)
-    logger.info(
-        "bot report: chat=%s lines=%d groups=%d issues=%d %.0f ms",
-        message.chat.id,
-        summary.line_count,
-        len(summary.groups),
-        len(summary.issues),
-        (time.perf_counter() - started) * 1000,
-    )
-    view = overview_view(summary, stored.report_id)
+    elapsed = (time.perf_counter() - started) * 1000
+    if isinstance(report, CashFlowReport):
+        cash = build_cashflow_summary(report, config)
+        logger.info(
+            "bot cash flow: chat=%s accounts=%d moved=%d issues=%d %.0f ms",
+            message.chat.id,
+            len(cash.accounts),
+            len(cash.moved_accounts),
+            len(cash.issues),
+            elapsed,
+        )
+        view = cash_overview_view(cash, stored.report_id)
+    else:
+        summary = _summary(report, stored.margin_base, config)
+        logger.info(
+            "bot report: chat=%s lines=%d groups=%d issues=%d %.0f ms",
+            message.chat.id,
+            summary.line_count,
+            len(summary.groups),
+            len(summary.issues),
+            elapsed,
+        )
+        view = overview_view(summary, stored.report_id)
     await message.answer(view.text, reply_markup=view.keyboard)
 
 
@@ -130,13 +148,10 @@ async def on_nav(
     if not isinstance(message, Message):  # сообщение слишком старое, Telegram его не отдаёт
         await callback.answer(EXPIRED, show_alert=True)
         return
-    stored = store.get(message.chat.id)
-    if stored is None:
-        await callback.answer(EXPIRED, show_alert=True)
+    stored = await _current(callback, message, store, callback_data.report_id)
+    if stored is None or not isinstance(stored.report, SalesReport):
         return
-    if stored.report_id != callback_data.report_id:
-        await callback.answer(STALE, show_alert=True)
-        return
+    report = stored.report
 
     action = callback_data.action
     if action is Action.TOGGLE:
@@ -148,16 +163,56 @@ async def on_nav(
         stored = replace(stored, margin_base=other)
         store.update(message.chat.id, stored)
 
-    summary = _summary(stored, config)
+    summary = _summary(report, stored.margin_base, config)
     if action is Action.EXCEL:
-        content = await asyncio.to_thread(write_summary_xlsx, summary)
-        await message.answer_document(
-            BufferedInputFile(content, filename=summary_filename(summary))
-        )
-        await callback.answer()
+        await _send_excel(callback, message, summary)
         return
 
     await _show(message, _view_for(action, summary, stored.report_id, callback_data.index))
+    await callback.answer()
+
+
+async def on_cash(
+    callback: CallbackQuery,
+    callback_data: CashNav,
+    store: ReportStore,
+    config: SummaryConfig,
+) -> None:
+    message = callback.message
+    if not isinstance(message, Message):
+        await callback.answer(EXPIRED, show_alert=True)
+        return
+    stored = await _current(callback, message, store, callback_data.report_id)
+    if stored is None or not isinstance(stored.report, CashFlowReport):
+        return
+    summary = build_cashflow_summary(stored.report, config)
+    if callback_data.action is CashAction.EXCEL:
+        await _send_excel(callback, message, summary)
+        return
+    view = cash_view_for(callback_data.action, summary, stored.report_id, callback_data.index)
+    await _show(message, view)
+    await callback.answer()
+
+
+async def _current(
+    callback: CallbackQuery, message: Message, store: ReportStore, report_id: int
+) -> StoredReport | None:
+    """Последняя загрузка чата, если кнопка от неё. Иначе — объясняет, что не так."""
+    stored = store.get(message.chat.id)
+    if stored is None:
+        await callback.answer(EXPIRED, show_alert=True)
+        return None
+    if stored.report_id != report_id:
+        await callback.answer(STALE, show_alert=True)
+        return None
+    return stored
+
+
+async def _send_excel(
+    callback: CallbackQuery, message: Message, summary: SalesSummary | CashFlowSummary
+) -> None:
+    result = await asyncio.to_thread(to_excel, summary)
+    await message.answer_document(BufferedInputFile(result.content, filename=result.filename))
     await callback.answer()
 
 
@@ -184,7 +239,5 @@ async def _show(message: Message, view: View) -> None:
             raise
 
 
-def _summary(stored: StoredReport, config: SummaryConfig) -> SalesSummary:
-    return build_group_summary(
-        stored.report, config.model_copy(update={"margin_base": stored.margin_base})
-    )
+def _summary(report: SalesReport, base: MarginBase, config: SummaryConfig) -> SalesSummary:
+    return build_group_summary(report, config.model_copy(update={"margin_base": base}))

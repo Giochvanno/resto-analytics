@@ -1,6 +1,6 @@
 """Командная строка.
 
-resto-analytics summary выгрузка.xlsx                 # таблица в терминале
+resto-analytics summary выгрузка.xlsx                 # таблица в терминале (продажи или ДДС)
 resto-analytics summary выгрузка.xlsx -o сводка.xlsx  # + Excel
 resto-analytics summary выгрузка.xlsx --json          # JSON (как отдаёт API)
     resto-analytics summary выгрузка.xlsx --margin-base with_service  # доход с обслуживанием
@@ -28,11 +28,11 @@ from resto_analytics.export.excel import (
     ExcelOptions,
     last_column_title,
     margin_base_label,
-    write_summary_xlsx,
 )
 from resto_analytics.parsing.errors import ParseError
+from resto_analytics.reports.cashflow import CashFlowSummary
 from resto_analytics.reports.group_summary import GroupRow, SalesSummary
-from resto_analytics.service import summarize
+from resto_analytics.service import analyze, to_excel
 from resto_analytics.settings import DEFAULT_CONFIG_PATH
 
 EXIT_OK = 0
@@ -56,8 +56,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    s = sub.add_parser("summary", help="сводка продаж по группам")
-    s.add_argument("input", type=Path, help="выгрузка «Отчет о продажах» из iiko (.xlsx)")
+    s = sub.add_parser("summary", help="сводка по выгрузке: продажи или движение денег")
+    s.add_argument(
+        "input",
+        type=Path,
+        help="выгрузка из iiko (.xlsx): «Отчет о продажах» или «…о движении денежных средств»",
+    )
     s.add_argument("-o", "--output", type=Path, help="куда сохранить сводку (.xlsx)")
     s.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, help="файл настроек TOML")
     s.add_argument(
@@ -161,27 +165,81 @@ def render_points(summary: SalesSummary) -> list[str]:
     return [f"По точкам ({len(summary.points)}):", line(heads), *[line(r) for r in rows]]
 
 
+def render_cashflow(summary: CashFlowSummary) -> str:
+    """Итог как просил владелец + таблица по счетам, где было движение."""
+    t = summary.total
+    out = [
+        f"{summary.meta.title} · {summary.meta.period_label}".rstrip(" ·"),
+        f"Остаток на начало  {_fmt_money(t.opening):>16}",
+        f"Приход             {_fmt_money(t.income):>16}",
+        f"Расход             {_fmt_money(t.expense):>16}",
+        f"Остаток на конец   {_fmt_money(t.closing):>16}",
+        "Начало + приход − расход = конец: "
+        + ("сходится по всем счетам" if summary.balances_ok else "НЕ сходится (см. Excel)"),
+        f"Без перемещений: пришло {_fmt_money(summary.real_income)}, "
+        f"ушло {_fmt_money(summary.real_expense)}; "
+        f"между своими счетами переложили {_fmt_money(summary.internal_volume)}",
+        "",
+    ]
+    heads = ["Счёт", "Начало", "Приход", "Расход", "Конец", ""]
+    rows = [
+        [
+            a.name,
+            _fmt_money(a.opening),
+            _fmt_money(a.income),
+            _fmt_money(a.expense),
+            _fmt_money(a.closing),
+            "✓" if a.balance_ok else "≠",
+        ]
+        for a in summary.moved_accounts
+    ]
+    widths = [max(len(r[i]) for r in [heads, *rows]) for i in range(len(heads))]
+
+    def line(cells: Sequence[str]) -> str:
+        rest = (c.rjust(w) for c, w in zip(cells[1:], widths[1:], strict=True))
+        return "  ".join([cells[0].ljust(widths[0]), *rest]).rstrip()
+
+    quiet = len(summary.accounts) - len(rows)
+    out += [f"Счета с движением ({len(rows)} из {len(summary.accounts)}):", line(heads)]
+    out += [line(r) for r in rows]
+    if quiet:
+        out.append(f"Ещё {quiet} без движения — в Excel.")
+    if summary.issues:
+        out += ["", f"Что проверить: {len(summary.issues)}"]
+        out += [f"  {i.kind.label}: {i.subject} {_fmt_money(i.amount)}" for i in summary.issues]
+    return "\n".join(out)
+
+
 def _summary(args: argparse.Namespace) -> int:
     if not args.input.exists():
         print(f"Файл не найден: {args.input}", file=sys.stderr)
         return EXIT_USAGE
     try:
         config = _config_from_args(args)
-        summary = summarize(args.input.read_bytes(), config)
+        summary = analyze(args.input.read_bytes(), config)
     except (ParseError, ConfigError) as exc:
         print(f"Ошибка: {exc}", file=sys.stderr)
         return EXIT_BAD_INPUT
 
     if args.json:
-        from resto_analytics.web.schemas import SummaryOut  # noqa: PLC0415 — нужен только здесь
-
-        print(SummaryOut.from_domain(summary).model_dump_json(indent=2))
+        print(_json(summary))
+    elif isinstance(summary, CashFlowSummary):
+        print(render_cashflow(summary))
     else:
         print(render_table(summary))
     if args.output:
-        args.output.write_bytes(write_summary_xlsx(summary, ExcelOptions(formulas=args.formulas)))
+        args.output.write_bytes(to_excel(summary, ExcelOptions(formulas=args.formulas)).content)
         print(f"Сохранено: {args.output}", file=sys.stderr)
     return EXIT_OK
+
+
+def _json(summary: SalesSummary | CashFlowSummary) -> str:
+    # схемы API нужны только здесь — не тянем pydantic-модели ответа в каждый запуск
+    from resto_analytics.web.schemas import CashFlowOut, SummaryOut  # noqa: PLC0415
+
+    if isinstance(summary, CashFlowSummary):
+        return CashFlowOut.from_domain(summary).model_dump_json(indent=2)
+    return SummaryOut.from_domain(summary).model_dump_json(indent=2)
 
 
 def _serve(args: argparse.Namespace) -> int:  # pragma: no cover — запускает сервер

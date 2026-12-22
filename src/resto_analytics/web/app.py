@@ -2,8 +2,10 @@
 
     GET  /                              страница: загрузить выгрузку и посмотреть сводку
     GET  /health                        проверка, что сервис жив
-    POST /api/v1/sales-summary          файл → сводка в JSON
-    POST /api/v1/sales-summary/xlsx     файл → сводка в Excel
+    POST /api/v1/sales-summary          отчёт о продажах → сводка в JSON
+    POST /api/v1/sales-summary/xlsx     отчёт о продажах → сводка в Excel
+    POST /api/v1/cash-flow              отчёт о движении денежных средств → JSON
+    POST /api/v1/cash-flow/xlsx         отчёт о движении денежных средств → Excel
 
 API без состояния: файл не сохраняется на сервере, всё считается в памяти.
 Поэтому сервис можно запускать в нескольких копиях за балансировщиком.
@@ -33,9 +35,14 @@ from resto_analytics.config import (
 )
 from resto_analytics.export.excel import ExcelOptions
 from resto_analytics.parsing.errors import ParseError
-from resto_analytics.service import summarize, summarize_to_excel
+from resto_analytics.service import (
+    cashflow_to_excel,
+    summarize,
+    summarize_cashflow,
+    summarize_to_excel,
+)
 from resto_analytics.settings import AppSettings
-from resto_analytics.web.schemas import ErrorOut, HealthOut, SummaryOut
+from resto_analytics.web.schemas import CashFlowOut, ErrorOut, HealthOut, SummaryOut
 
 logger = logging.getLogger("resto_analytics")
 
@@ -45,7 +52,7 @@ XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 _ERRORS: dict[int | str, dict[str, object]] = {
     413: {"model": ErrorOut, "description": "Файл больше лимита"},
     415: {"model": ErrorOut, "description": "Не .xlsx"},
-    422: {"model": ErrorOut, "description": "Файл не похож на отчёт о продажах iiko"},
+    422: {"model": ErrorOut, "description": "Файл не похож на этот отчёт iiko"},
 }
 
 
@@ -110,13 +117,48 @@ def create_app(settings: AppSettings | None = None, config: SummaryConfig | None
         result = await run_in_threadpool(
             summarize_to_excel, data, cfg, ExcelOptions(formulas=formulas)
         )
-        return Response(
-            content=result.content,
-            media_type=XLSX_MEDIA_TYPE,
-            headers={"Content-Disposition": content_disposition(result.filename)},
+        return _xlsx_response(result.content, result.filename)
+
+    @app.post("/api/v1/cash-flow", response_model=CashFlowOut, responses=_ERRORS)
+    async def cash_flow(
+        data: Annotated[bytes, Depends(read_upload)],
+        cfg: Annotated[SummaryConfig, Depends(request_config)],
+    ) -> CashFlowOut:
+        started = time.perf_counter()
+        result = await run_in_threadpool(summarize_cashflow, data, cfg)
+        logger.info(
+            "cash flow: %d accounts, %d moved, %d issues, %.0f ms",
+            len(result.accounts),
+            len(result.moved_accounts),
+            len(result.issues),
+            (time.perf_counter() - started) * 1000,
         )
+        return CashFlowOut.from_domain(result)
+
+    @app.post(
+        "/api/v1/cash-flow/xlsx",
+        responses={200: {"content": {XLSX_MEDIA_TYPE: {}}}, **_ERRORS},
+        response_class=Response,
+    )
+    async def cash_flow_xlsx(
+        data: Annotated[bytes, Depends(read_upload)],
+        cfg: Annotated[SummaryConfig, Depends(request_config)],
+        formulas: Annotated[bool, Form()] = False,
+    ) -> Response:
+        result = await run_in_threadpool(
+            cashflow_to_excel, data, cfg, ExcelOptions(formulas=formulas)
+        )
+        return _xlsx_response(result.content, result.filename)
 
     return app
+
+
+def _xlsx_response(content: bytes, filename: str) -> Response:
+    return Response(
+        content=content,
+        media_type=XLSX_MEDIA_TYPE,
+        headers={"Content-Disposition": content_disposition(filename)},
+    )
 
 
 async def read_upload(request: Request, file: Annotated[UploadFile, File()]) -> bytes:
@@ -131,7 +173,7 @@ async def read_upload(request: Request, file: Annotated[UploadFile, File()]) -> 
     if not name.endswith(ALLOWED_SUFFIXES):
         raise HTTPException(
             415,
-            "Нужен файл Excel (.xlsx) — выгрузка «Отчет о продажах» из iiko.",
+            "Нужен файл Excel (.xlsx) — выгрузка отчёта из iiko.",
         )
     limit = settings.max_upload_bytes
     data = await file.read(limit + 1)

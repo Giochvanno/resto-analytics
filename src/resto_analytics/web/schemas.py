@@ -9,7 +9,9 @@ from typing import Annotated
 from pydantic import BaseModel, PlainSerializer
 
 from resto_analytics.config import LastColumn, MarginBase, ServiceSource
+from resto_analytics.domain.models import ReportMeta
 from resto_analytics.export.excel import last_column_title, margin_base_label
+from resto_analytics.reports.cashflow import AccountRow, ArticleRow, CashFlowSummary, CashIssueKind
 from resto_analytics.reports.data_checks import DataIssue, Reconciliation
 from resto_analytics.reports.group_summary import GroupRow, ItemRow, SalesSummary
 from resto_analytics.reports.points import PointPart, PointRow
@@ -178,6 +180,19 @@ class MetaOut(BaseModel):
     sheet_name: str
 
 
+def _meta_out(meta: ReportMeta) -> MetaOut:
+    return MetaOut(
+        title=meta.title,
+        restaurant=meta.restaurant,
+        source_format=meta.source_format,
+        period=meta.period_label,
+        date_from=meta.date_from,
+        date_to=meta.date_to,
+        warehouses=list(meta.warehouses),
+        sheet_name=meta.sheet_name,
+    )
+
+
 class SettingsOut(BaseModel):
     margin_base: MarginBase
     service_source: ServiceSource
@@ -202,16 +217,7 @@ class SummaryOut(BaseModel):
     @classmethod
     def from_domain(cls, s: SalesSummary) -> SummaryOut:
         return cls(
-            meta=MetaOut(
-                title=s.meta.title,
-                restaurant=s.meta.restaurant,
-                source_format=s.meta.source_format,
-                period=s.meta.period_label,
-                date_from=s.meta.date_from,
-                date_to=s.meta.date_to,
-                warehouses=list(s.meta.warehouses),
-                sheet_name=s.meta.sheet_name,
-            ),
+            meta=_meta_out(s.meta),
             settings=SettingsOut(
                 margin_base=s.config.margin_base,
                 service_source=s.config.service_source,
@@ -238,3 +244,103 @@ class ErrorOut(BaseModel):
 class HealthOut(BaseModel):
     status: str
     version: str
+
+
+# ---------- движение денег ----------
+
+
+class AccountOut(BaseModel):
+    name: str
+    opening: Money
+    income: Money
+    expense: Money
+    """Положительное число: сколько ушло со счёта."""
+    closing: Money
+    expected_closing: Money
+    """Начало + приход − расход. Если не равно closing — balance_ok=false."""
+    balance_ok: bool
+    is_money: bool
+    """Касса, банк, Каспи — минус на таком счёте попадает в проверки."""
+    moved: bool
+
+    @classmethod
+    def from_domain(cls, row: AccountRow) -> AccountOut:
+        return cls(
+            name=row.name,
+            opening=row.opening,
+            income=row.income,
+            expense=row.expense,
+            closing=row.closing,
+            expected_closing=row.expected_closing,
+            balance_ok=row.balance_ok,
+            is_money=row.is_money,
+            moved=row.moved,
+        )
+
+
+class ArticleOut(BaseModel):
+    name: str
+    activity: str
+    income: Money
+    expense: Money
+    net: Money
+    is_transfer: bool
+    subarticles: list[ArticleOut]
+
+    @classmethod
+    def from_domain(cls, row: ArticleRow) -> ArticleOut:
+        return cls(
+            name=row.name,
+            activity=row.activity,
+            income=row.income,
+            expense=row.expense,
+            net=row.net,
+            is_transfer=row.is_transfer,
+            subarticles=[cls.from_domain(sub) for sub in row.subarticles],
+        )
+
+
+class CashIssueOut(BaseModel):
+    kind: CashIssueKind
+    label: str
+    subject: str
+    amount: Money
+    hint: str
+
+
+class CashFlowOut(BaseModel):
+    meta: MetaOut
+    balances_ok: bool
+    """По всем счетам начало + приход − расход = конец."""
+    total: AccountOut
+    real_income: Money
+    real_expense: Money
+    """Без перемещений между своими счетами."""
+    internal_volume: Money
+    """Сколько переложили со счёта на счёт."""
+    accounts: list[AccountOut]
+    articles: list[ArticleOut]
+    issues: list[CashIssueOut]
+
+    @classmethod
+    def from_domain(cls, s: CashFlowSummary) -> CashFlowOut:
+        return cls(
+            meta=_meta_out(s.meta),
+            balances_ok=s.balances_ok,
+            total=AccountOut.from_domain(s.total),
+            real_income=s.real_income,
+            real_expense=s.real_expense,
+            internal_volume=s.internal_volume,
+            accounts=[AccountOut.from_domain(a) for a in s.accounts],
+            articles=[ArticleOut.from_domain(a) for a in s.articles],
+            issues=[
+                CashIssueOut(
+                    kind=i.kind,
+                    label=i.kind.label,
+                    subject=i.subject,
+                    amount=i.amount,
+                    hint=i.kind.hint,
+                )
+                for i in s.issues
+            ],
+        )
