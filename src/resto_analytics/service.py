@@ -10,13 +10,13 @@ from dataclasses import dataclass
 
 from resto_analytics.config import SummaryConfig
 from resto_analytics.export.excel import ExcelOptions, summary_filename, write_summary_xlsx
-from resto_analytics.parsing.iiko_sales import parse_sales_report
+from resto_analytics.parsing.registry import parse_report
 from resto_analytics.reports.group_summary import SalesSummary, build_group_summary
 
 
 def summarize(data: bytes, config: SummaryConfig | None = None) -> SalesSummary:
-    """Байты .xlsx из iiko → сводка по группам. Бросает ParseError с понятным текстом."""
-    report = parse_sales_report(data)
+    """Байты .xlsx из iiko (формат определяется сам) → сводка. Бросает ParseError."""
+    report = parse_report(data)
     return build_group_summary(report, config)
 
 

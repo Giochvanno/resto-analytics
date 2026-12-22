@@ -29,7 +29,7 @@ from resto_analytics.bot.views import (
 from resto_analytics.config import MarginBase, SummaryConfig
 from resto_analytics.export.excel import summary_filename, write_summary_xlsx
 from resto_analytics.parsing.errors import ParseError
-from resto_analytics.parsing.iiko_sales import parse_sales_report
+from resto_analytics.parsing.registry import parse_report
 from resto_analytics.reports.group_summary import SalesSummary, build_group_summary
 
 logger = logging.getLogger(__name__)
@@ -88,7 +88,7 @@ async def on_document(
     buffer = io.BytesIO()
     await bot.download(document, destination=buffer)
     try:
-        report = await asyncio.to_thread(parse_sales_report, buffer.getvalue())
+        report = await asyncio.to_thread(parse_report, buffer.getvalue())
     except ParseError as exc:
         await message.answer(CANT_READ.format(error=exc))
         return

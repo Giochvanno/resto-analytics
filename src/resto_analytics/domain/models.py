@@ -30,6 +30,8 @@ class SaleLine:
     """«Себестоимость» всей проданной партии, не за единицу."""
     row_number: int = 0
     """Номер строки в Excel — чтобы в ошибках можно было показать, где искать."""
+    warehouse: str = ""
+    """Склад, с которого продано (есть в OLAP-отчёте по складам). Склады собираются в точки."""
 
     @property
     def service_surcharge(self) -> Decimal:
@@ -52,6 +54,10 @@ class ReportMeta:
     date_to: date | None = None
     warehouses: tuple[str, ...] = ()
     sheet_name: str = ""
+    source_format: str = ""
+    """Какой парсер прочитал файл: iiko_sales, iiko_olap…"""
+    restaurant: str = ""
+    """«Название ресторана» из шапки, если оно там есть."""
 
     @property
     def period_label(self) -> str:

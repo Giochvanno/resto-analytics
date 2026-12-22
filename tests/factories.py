@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from openpyxl import Workbook
+from openpyxl.worksheet.worksheet import Worksheet
 
 
 @dataclass(frozen=True)
@@ -86,12 +87,14 @@ def make_iiko_xlsx(
     total_override: dict[str, object] | None = None,
     leading_sheet: bool = False,
     cell_overrides: dict[tuple[int, str], object] | None = None,
+    rename: dict[str, str] | None = None,
 ) -> bytes:
     """Собирает .xlsx как у iiko.
 
     columns — порядок/набор столбцов (по умолчанию как в iiko).
     blank_repeated_groups — как иногда делает iiko: группа пишется только в первой строке блока.
     cell_overrides — {(индекс строки позиции, столбец): значение} — чтобы подложить «кривые» данные.
+    rename — другие названия столбцов в шапке, как в других отчётах iiko.
     """
     columns = list(columns or IIKO_COLUMNS)
     wb = Workbook()
@@ -121,7 +124,7 @@ def make_iiko_xlsx(
 
     for col, name in enumerate(layout, start=1):
         if name is not None:
-            ws.cell(row=header_row, column=col, value=name)
+            ws.cell(row=header_row, column=col, value=(rename or {}).get(name, name))
 
     overrides = cell_overrides or {}
     previous_group = None
@@ -170,3 +173,126 @@ SAMPLE_LINES: tuple[Line, ...] = (
     Line("Супы", "Супы", "Домашние пельмени (суп)", 2, 1600, 3),
     Line("Штрафы", "Штрафы", "Штраф 1000 тг", 1, 1000, 0, service_pct=0),
 )
+
+
+# ---------- OLAP-отчёт по складам ----------
+
+OlapData = dict[str | None, dict[str, tuple[int, int]]]
+"""Категория → склад → (сумма со скидкой, себестоимость)."""
+
+OLAP_WAREHOUSES: tuple[tuple[str, int], ...] = (
+    # (склад, ширина блока): у некоторых блоков iiko объединяет «Сумму» в две ячейки
+    ("Центр бар", 4),
+    ("Центр Кухня", 3),
+    ("Абайская Кухня", 4),
+    ("Абойская  бар", 3),  # опечатка и двойной пробел — как бывает в iiko
+    ("Вокзал бар", 3),
+    ("Вокзал кухня", 3),
+    ("Киоск 24", 3),
+)
+
+# Итоги посчитаны вручную, см. tests/test_points.py
+OLAP_SAMPLE: OlapData = {
+    None: {"Центр Кухня": (0, 5000)},  # себестоимость без продаж (списание)
+    "Бургеры": {"Центр Кухня": (100000, 50000), "Абайская Кухня": (60000, 33000),
+                "Вокзал кухня": (40000, 20000)},
+    "Напитки": {"Центр бар": (30000, 10000), "Абойская  бар": (20000, 8000),
+                "Вокзал бар": (10000, 4000), "Киоск 24": (5000, 2000)},
+    "Шаурма": {"Центр Кухня": (80000, 70000), "Абайская Кухня": (50000, 45000),
+               "Киоск 24": (15000, 7500)},
+}  # fmt: skip
+
+
+def make_olap_xlsx(
+    data: OlapData = OLAP_SAMPLE,
+    *,
+    with_total_block: bool = True,
+    with_total_row: bool = True,
+    trailing_notes: bool = True,
+    cell_override: tuple[str | None, str, object] | None = None,
+) -> bytes:
+    """Сводный OLAP-отчёт iiko: категории × склады, у склада блок «Сумма / Себестоимость / Наценка».
+
+    cell_override — (категория, склад, значение суммы), чтобы подложить «кривые» данные.
+    """
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    blocks = _olap_header(ws, with_total_block=with_total_block)
+    head_row = 6
+
+    row = head_row + 1
+    totals: dict[str, list[int]] = {name: [0, 0] for name, _, _ in blocks}
+    for category, by_warehouse in data.items():
+        ws.cell(row=row, column=1, value=category)
+        sum_rev = sum_cost = 0
+        for name, rev_col, cost_col in blocks:
+            if name == "Итого":
+                continue
+            if name not in by_warehouse:
+                continue
+            revenue, cost = by_warehouse[name]
+            value: object = revenue
+            if cell_override and cell_override[:2] == (category, name):
+                value = cell_override[2]
+            ws.cell(row=row, column=rev_col, value=value)
+            ws.cell(row=row, column=cost_col, value=cost)
+            ws.cell(row=row, column=cost_col + 1, value=revenue - cost)
+            totals[name][0] += revenue
+            totals[name][1] += cost
+            sum_rev += revenue
+            sum_cost += cost
+        if with_total_block:
+            _, rev_col, cost_col = blocks[-1]
+            ws.cell(row=row, column=rev_col, value=sum_rev)
+            ws.cell(row=row, column=cost_col, value=sum_cost)
+            totals["Итого"][0] += sum_rev
+            totals["Итого"][1] += sum_cost
+        row += 1
+
+    if with_total_row:
+        ws.cell(row=row, column=1, value="Итого")
+        for name, rev_col, cost_col in blocks:
+            ws.cell(row=row, column=rev_col, value=totals[name][0])
+            ws.cell(row=row, column=cost_col, value=totals[name][1])
+        row += 1
+    if trailing_notes:
+        # Как в настоящем файле: ниже таблицы кто-то посчитал руками
+        ws.cell(row=row + 3, column=3, value="Центр")
+        ws.cell(row=row + 3, column=4, value="выручка")
+        ws.cell(row=row + 4, column=3, value="Бар")
+        ws.cell(row=row + 4, column=4, value=30000)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _olap_header(ws: Worksheet, *, with_total_block: bool) -> list[tuple[str, int, int]]:
+    """Шапка OLAP: название, ресторан, период, строка складов и строка показателей.
+
+    Возвращает блоки складов: (склад, столбец суммы, столбец себестоимости).
+    """
+    ws.title = "OLAP Отчет по продажам"
+    ws["A1"] = "OLAP Отчет по продажам"
+    ws["A2"] = "Название ресторана: Тестовая сеть"
+    ws["A3"] = "Период: с 01.12.2026 по 31.12.2026"
+    ws.cell(row=4, column=2, value="Со склада")
+    names_row, head_row = 5, 6
+    ws.cell(row=head_row, column=1, value="Категория блюда")
+    blocks: list[tuple[str, int, int]] = []
+    col = 2
+    warehouses = [*OLAP_WAREHOUSES, *((("Итого", 3),) if with_total_block else ())]
+    for name, width in warehouses:
+        ws.cell(row=names_row, column=col, value=name)
+        ws.cell(row=head_row, column=col, value="Сумма со скидкой, тг")
+        cost_col = col + width - 2
+        ws.cell(row=head_row, column=cost_col, value="Себестоимость, тг")
+        ws.cell(row=head_row, column=cost_col + 1, value="Наценка, тг")
+        if width == 4:
+            ws.merge_cells(
+                start_row=head_row, start_column=col, end_row=head_row, end_column=col + 1
+            )
+        blocks.append((name, col, cost_col))
+        col += width
+    return blocks

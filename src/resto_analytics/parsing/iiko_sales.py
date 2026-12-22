@@ -8,14 +8,17 @@
     последняя     — «Итого:»
 
 Столбцы ищем по названию, а не по номеру: если в iiko поменяют порядок
-или добавят столбец, парсер не сломается.
+или добавят столбец, парсер не сломается. Одно и то же в разных отчётах iiko
+называется по-разному («Выручка» / «Сумма со скидкой»), поэтому у полей есть синонимы.
+
+Сводные (OLAP) таблицы, где «Выручка» повторяется по каждому складу, этот парсер
+не берёт — для них есть parsing/iiko_olap.py.
 """
 
 from __future__ import annotations
 
-import io
 import re
-import zipfile
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -24,22 +27,22 @@ from enum import StrEnum
 from pathlib import Path
 from typing import BinaryIO
 
-from openpyxl import load_workbook
-from openpyxl.utils.exceptions import InvalidFileException
-
 from resto_analytics.domain.models import FileTotals, ReportMeta, SaleLine, SalesReport
 from resto_analytics.domain.money import NumberFormatError, parse_decimal
+from resto_analytics.parsing.common import (
+    HEADER_SEARCH_ROWS,
+    clean,
+    find_period,
+    is_blank,
+    is_total_row,
+    iter_sheets,
+)
 from resto_analytics.parsing.errors import ParseError
 
-HEADER_SEARCH_ROWS = 40
+FORMAT_ID = "iiko_sales"
 NO_GROUP = "Без группы"
 
-_WS = re.compile(r"\s+")
-_PERIOD = re.compile(
-    r"с\s*(\d{1,2})\.(\d{1,2})\.(\d{2,4})\s*по\s*(\d{1,2})\.(\d{1,2})\.(\d{2,4})", re.I
-)
 _WAREHOUSES = re.compile(r"^склад(?:\(ы\)|ы)?\s*:\s*", re.I)
-_TOTAL = re.compile(r"^\s*итого", re.I)
 
 
 class Field(StrEnum):
@@ -55,17 +58,19 @@ class Field(StrEnum):
 
 
 # Порядок важен: «Выручка без вычета скидок» надо распознать раньше, чем просто «Выручка».
-_HEADER_RULES: tuple[tuple[Field, tuple[str, ...]], ...] = (
-    (Field.GROUP, ("группа",)),
-    (Field.CATEGORY, ("категория",)),
-    (Field.ITEM, ("элемент номенклатуры", "номенклатура", "блюдо")),
+# Справа — начала названий столбцов (без учёта регистра) в разных отчётах iiko.
+HEADER_RULES: tuple[tuple[Field, tuple[str, ...]], ...] = (
+    (Field.GROUP, ("группа",)),  # «Группа», «Группа блюда»
+    (Field.CATEGORY, ("категория",)),  # «Категория», «Категория блюда»
+    (Field.ITEM, ("элемент номенклатуры", "номенклатура", "блюдо", "наименование")),
     (Field.QUANTITY, ("количество",)),
-    (Field.REVENUE_GROSS, ("выручка без",)),
+    (Field.REVENUE_GROSS, ("выручка без", "сумма без скидки")),
     (Field.DISCOUNT, ("сумма скид", "скидк")),
     (Field.COST, ("себестоимость",)),
     (Field.PROFIT, ("валовая прибыль",)),
-    (Field.REVENUE, ("выручка",)),
+    (Field.REVENUE, ("выручка", "сумма со скидкой")),
 )
+MONEY_FIELDS = frozenset({Field.REVENUE, Field.REVENUE_GROSS, Field.COST})
 
 _HUMAN_NAMES = {
     Field.QUANTITY: "Количество",
@@ -76,15 +81,11 @@ _HUMAN_NAMES = {
 }
 
 
-def _clean(value: object) -> str:
-    return "" if value is None else _WS.sub(" ", str(value)).strip()
-
-
 def classify_header(text: object) -> Field | None:
-    norm = _clean(text).lower()
+    norm = clean(text).lower()
     if not norm:
         return None
-    for field, prefixes in _HEADER_RULES:
+    for field, prefixes in HEADER_RULES:
         if any(norm.startswith(p) for p in prefixes):
             return field
     return None
@@ -99,25 +100,22 @@ class _Header:
 def _find_header(rows: Sequence[Sequence[object]]) -> _Header | None:
     for idx, row in enumerate(rows[:HEADER_SEARCH_ROWS]):
         columns: dict[Field, int] = {}
+        seen: Counter[Field] = Counter()
         for col, value in enumerate(row):
             field = classify_header(value)
-            if field is not None and field not in columns:
-                columns[field] = col
+            if field is None:
+                continue
+            seen[field] += 1
+            columns.setdefault(field, col)
+        if any(seen[f] > 1 for f in MONEY_FIELDS):
+            # «Выручка» или «Себестоимость» несколько раз — это сводная таблица по складам,
+            # а не плоский отчёт. Взять первый столбец значило бы молча потерять остальные.
+            continue
         has_name = bool({Field.ITEM, Field.GROUP, Field.CATEGORY} & columns.keys())
         has_money = Field.REVENUE in columns or Field.REVENUE_GROSS in columns
         if has_name and has_money and Field.COST in columns:
             return _Header(idx, columns)
     return None
-
-
-def _parse_short_date(day: str, month: str, year: str) -> date | None:
-    y = int(year)
-    if y < 100:
-        y += 2000
-    try:
-        return date(y, int(month), int(day))
-    except ValueError:
-        return None
 
 
 def _parse_meta(rows: Sequence[Sequence[object]], sheet_name: str) -> ReportMeta:
@@ -127,7 +125,7 @@ def _parse_meta(rows: Sequence[Sequence[object]], sheet_name: str) -> ReportMeta
     warehouses: tuple[str, ...] = ()
     for row in rows:
         for value in row:
-            text = _clean(value)
+            text = clean(value)
             if not text:
                 continue
             if not title and "отч" in text.lower():
@@ -135,10 +133,9 @@ def _parse_meta(rows: Sequence[Sequence[object]], sheet_name: str) -> ReportMeta
             if _WAREHOUSES.match(text):
                 rest = _WAREHOUSES.sub("", text)
                 warehouses = tuple(w.strip() for w in rest.split(",") if w.strip())
-            m = _PERIOD.search(text)
-            if m and date_from is None:
-                date_from = _parse_short_date(*m.group(1, 2, 3))
-                date_to = _parse_short_date(*m.group(4, 5, 6))
+            period = find_period(text)
+            if period and date_from is None:
+                date_from, date_to = period
     if not title:
         title = "Отчет о продажах"
     return ReportMeta(
@@ -147,15 +144,8 @@ def _parse_meta(rows: Sequence[Sequence[object]], sheet_name: str) -> ReportMeta
         date_to=date_to,
         warehouses=warehouses,
         sheet_name=sheet_name,
+        source_format=FORMAT_ID,
     )
-
-
-def _is_total_row(row: Sequence[object]) -> bool:
-    return any(isinstance(v, str) and _TOTAL.match(v) for v in row)
-
-
-def _is_blank(row: Sequence[object]) -> bool:
-    return all(_clean(v) == "" for v in row)
 
 
 class _RowReader:
@@ -164,7 +154,7 @@ class _RowReader:
 
     def text(self, row: Sequence[object], field: Field) -> str:
         col = self.columns.get(field)
-        return _clean(row[col]) if col is not None and col < len(row) else ""
+        return clean(row[col]) if col is not None and col < len(row) else ""
 
     def number(self, row: Sequence[object], field: Field, row_number: int) -> Decimal:
         col = self.columns.get(field)
@@ -189,9 +179,9 @@ def _parse_table(
     for idx in range(header.row_index + 1, len(rows)):
         row = rows[idx]
         row_number = idx + 1
-        if _is_blank(row):
+        if is_blank(row):
             continue
-        if _is_total_row(row):
+        if is_total_row(row):
             # Если в файле есть промежуточные «Итого», последнее — общий итог.
             revenue_field = Field.REVENUE if has(Field.REVENUE) else Field.REVENUE_GROSS
             totals = FileTotals(
@@ -252,39 +242,15 @@ def parse_rows(rows: Iterable[Sequence[object]], sheet_name: str = "") -> SalesR
     return SalesReport(meta=meta, lines=lines, file_totals=totals)
 
 
-def _read_bytes(source: bytes | BinaryIO | Path) -> bytes:
-    if isinstance(source, bytes):
-        return source
-    if isinstance(source, Path):
-        return source.read_bytes()
-    return source.read()
-
-
 def parse_sales_report(source: bytes | BinaryIO | Path) -> SalesReport:
-    """Читает .xlsx и возвращает отчёт с первого листа, где нашлась таблица продаж."""
-    data = _read_bytes(source)
-    if not data:
-        raise ParseError("Файл пустой.")
-    try:
-        workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-    except (zipfile.BadZipFile, InvalidFileException, KeyError, OSError, ValueError) as exc:
-        raise ParseError(
-            "Не получилось открыть файл как Excel (.xlsx). "
-            "Выгрузите отчёт из iiko заново в формате Excel."
-        ) from exc
+    """Читает .xlsx как «Отчет о продажах» — с первого листа, где нашлась таблица.
 
-    try:
-        for sheet in workbook.worksheets:
-            # Некоторые генераторы пишут неверный размер листа — пересчитываем.
-            reset = getattr(sheet, "reset_dimensions", None)
-            if callable(reset):
-                reset()
-            report = parse_rows(sheet.iter_rows(values_only=True), sheet.title)
-            if report is not None:
-                return report
-    finally:
-        workbook.close()
-
+    Только этот формат. Чтобы формат определился сам, используйте parsing.parse_report.
+    """
+    for sheet in iter_sheets(source):
+        report = parse_rows(sheet.rows, sheet.title)
+        if report is not None:
+            return report
     raise ParseError(
         "Не нашёл таблицу продаж. Нужна выгрузка «Отчет о продажах» из iiko "
         "со столбцами «Группа» или «Категория», «Выручка» и «Себестоимость»."
