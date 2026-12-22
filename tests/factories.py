@@ -296,3 +296,150 @@ def _olap_header(ws: Worksheet, *, with_total_block: bool) -> list[tuple[str, in
         blocks.append((name, col, cost_col))
         col += width
     return blocks
+
+
+# ---------- «Отчет о движении денежных средств» ----------
+
+CASH_ACCOUNTS = (
+    "Касса зала",
+    "Денежные средства, банк",
+    "Каспи Парк",
+    "ИП Поставщик",
+    "Подотчёт",
+    "Архив",
+    "Недостача в кассе",
+    "Главная касса",
+)
+CASH_OPENING = {
+    "Касса зала": 10_000,
+    "Денежные средства, банк": 500_000,
+    "Каспи Парк": 20_000,
+    "ИП Поставщик": -100_000,  # долг контрагенту — минус здесь нормален
+    "Архив": 5_000,  # без движения
+    "Недостача в кассе": -1_000,  # учётный счёт, не деньги
+    "Главная касса": -7_000,  # минус на кассе — ошибка учёта
+}
+
+
+@dataclass(frozen=True)
+class CashMove:
+    article: str
+    direction: str  # «Приход» или «Расход»
+    amounts: dict[str, int]  # счёт → сумма (всегда положительная, знак ставит генератор)
+    subarticle: str = ""
+
+
+# Посчитано вручную (проверяется в tests/test_cashflow.py):
+#   Касса зала   10 000 + 300 000 − 255 000 =  55 000
+#   банк        500 000 +  50 000 − 240 000 = 310 000
+#   Каспи Парк   20 000 + 200 000 −  43 000 = 177 000
+#   Подотчёт          0 + 250 000 − 120 000 = 130 000
+#   Итого       427 000 + 800 000 − 658 000 = 569 000
+#   Реально: пришло 500 000 (выручка), ушло 358 000, переложили 300 000
+CASH_MOVES = (
+    CashMove(
+        "Выручка", "Приход", {"Касса зала": 300_000, "Каспи Парк": 200_000, "Подотчёт": 250_000}
+    ),
+    CashMove("Выручка", "Расход", {"Касса зала": 250_000}),  # из кассы в подотчёт
+    CashMove(
+        "Оплата накладных", "Расход", {"Денежные средства, банк": 180_000, "Подотчёт": 120_000}
+    ),
+    CashMove("Аренда", "Приход", {"Денежные средства, банк": 10_000}),  # возврат
+    CashMove("Аренда", "Расход", {"Денежные средства, банк": 60_000}),
+    CashMove("Прочие расходы", "Расход", {"Касса зала": 5_000}),
+    CashMove("Прочие расходы", "Расход", {"Каспи Парк": 3_000}, subarticle="Связь"),
+    CashMove("Внутреннее перемещение", "Приход", {"Денежные средства, банк": 40_000}),
+    CashMove("Внутреннее перемещение", "Расход", {"Каспи Парк": 40_000}),
+)
+CASH_TITLE = "Отчет о движении денежных средств"
+CASH_PERIOD = "За период: с 01.12.2026 по 15.12.2026 "
+_FIRST_ACCOUNT_COL = 8  # в iiko счета начинаются со столбца H
+
+
+def make_cashflow_xlsx(
+    moves: Sequence[CashMove] = CASH_MOVES,
+    *,
+    accounts: Sequence[str] = CASH_ACCOUNTS,
+    opening: dict[str, int] | None = None,
+    closing_override: dict[str, int] | None = None,
+    article_total_override: dict[str, int] | None = None,
+    closing_total_override: int | None = None,
+    with_total_col: bool = True,
+    notes_below: bool = False,
+) -> bytes:
+    """ДДС в разметке iiko: шапка, «Остаток на начало», строки статей с итогами,
+    итог вида деятельности, «Остаток на конец». Итоги считаются из движений,
+    а *_override портят их, чтобы проверить сверку."""
+    opening = CASH_OPENING if opening is None else opening
+    signed = [
+        (m, {a: v if m.direction == "Приход" else -v for a, v in m.amounts.items()}) for m in moves
+    ]
+    closing = {a: opening.get(a, 0) for a in accounts}
+    for _, amounts in signed:
+        for account, value in amounts.items():
+            closing[account] += value
+    closing.update(closing_override or {})
+
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.append([CASH_TITLE])
+    ws.append([CASH_PERIOD])
+    ws.append(["Подразделение", None, None, None, "Концепция"])
+    ws.append([])
+    ws.append(["Сумма", *[None] * (_FIRST_ACCOUNT_COL - 2), "Счет"])
+    total_head = ["Итого"] if with_total_col else []
+    ws.append(
+        [
+            "Тип статьи",
+            "Статья ДДС 1-ого уровня",
+            None,
+            "Статья ДДС 2-ого уровня",
+            "Статья ДДС 3-ого уровня",
+            "Приход/Расход",
+            None,
+            *accounts,
+            *total_head,
+        ]
+    )
+
+    def put(head: list[object], values: dict[str, int], total: int | None = None) -> None:
+        """head — столбцы A…F; счета начинаются с H, как в iiko."""
+        lead = [*head, *[None] * (_FIRST_ACCOUNT_COL - 1 - len(head))]
+        cells = [values.get(a) or None for a in accounts]
+        tail = [sum(values.values()) if total is None else total] if with_total_col else []
+        ws.append([*lead, *cells, *tail])
+
+    put(["Остаток на начало"], dict(opening))
+    activity: str | None = "Операционная деятельность"  # только в первой строке, как в iiko
+    for article in dict.fromkeys(m.article for m, _ in signed):
+        rows = [(m, a) for m, a in signed if m.article == article]
+        article_sum: dict[str, int] = {}
+        level1: str | None = article  # имя статьи — только в первой её строке
+        for subarticle in dict.fromkeys(m.subarticle for m, _ in rows):
+            sub_sum: dict[str, int] = {}
+            level2: str | None = subarticle or None  # то же для подстатьи
+            for move, amounts in (r for r in rows if r[0].subarticle == subarticle):
+                put([activity, level1, None, level2, None, move.direction], amounts)
+                activity = level1 = level2 = None
+                for account, value in amounts.items():
+                    sub_sum[account] = sub_sum.get(account, 0) + value
+                    article_sum[account] = article_sum.get(account, 0) + value
+            if subarticle:
+                put([None, None, None, subarticle, None, None], sub_sum)
+        override = (article_total_override or {}).get(article)
+        put([None, article, None, None, None, None], article_sum, override)
+    flows = {a: closing[a] - opening.get(a, 0) for a in accounts}
+    put(["Операционная деятельность"], flows)
+    put(["Остаток на конец"], closing, closing_total_override)
+    if notes_below:
+        ws.append([])
+        ws.append(
+            [None, None, None, None, None, None, None, "Остаток на начало", "смотреть сверху"]
+        )
+        ws.append(
+            [None, None, None, None, None, None, None, "Ост начало+приход-расход=остат на конец"]
+        )
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

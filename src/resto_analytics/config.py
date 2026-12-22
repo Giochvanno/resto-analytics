@@ -57,6 +57,29 @@ class ChecksConfig(BaseModel):
     """Группы, которые не проверяем (у штрафов себестоимость 0 — это нормально)."""
 
 
+class CashFlowConfig(BaseModel):
+    """Настройки отчёта о движении денежных средств."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    money_keywords: tuple[str, ...] = (
+        "касс",
+        "банк",
+        "наличн",  # и «безналичные»
+        "эквайринг",
+        "каспи",  # и «Каспий»
+        "kaspi",
+        "денежные средства",
+    )
+    """Счёт с таким словом в названии — это деньги: минус на нём помечаем как ошибку учёта."""
+    not_money_keywords: tuple[str, ...] = ("недостач", "излиш")
+    """…кроме счетов с такими словами: «Недостача и излишки в кассе» — учёт, а не деньги."""
+    money_accounts: tuple[str, ...] = ()
+    """Денежные счета, которые не узнаются по словам."""
+    other_accounts: tuple[str, ...] = ()
+    """Счета, которые словами похожи на денежные, но ими не являются."""
+
+
 class SummaryConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -76,6 +99,7 @@ class SummaryConfig(BaseModel):
     """Склад из OLAP-отчёта → точка, если автоматика склеила неправильно."""
     merge_similar_points: bool = True
     """Склеивать склады, чьи названия отличаются одной буквой (опечатка в iiko)."""
+    cashflow: CashFlowConfig = Field(default_factory=CashFlowConfig)
 
     @field_validator("group_overrides")
     @classmethod
