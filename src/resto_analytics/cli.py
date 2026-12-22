@@ -38,6 +38,17 @@ from resto_analytics.settings import DEFAULT_CONFIG_PATH
 EXIT_OK = 0
 EXIT_USAGE = 1
 EXIT_BAD_INPUT = 2
+EXIT_NETWORK = 3
+
+NO_TELEGRAM = (
+    "Нет связи с api.telegram.org. Проверьте интернет, VPN или прокси и антивирус "
+    "(проверку HTTPS-трафика). Проверка из PowerShell: "
+    "Test-NetConnection api.telegram.org -Port 443\nПодробно: {error}"
+)
+BAD_TOKEN = (
+    "Telegram не принял токен. Проверьте RESTO_BOT_TOKEN в .env "
+    "или выпустите новый у @BotFather: /mybots → бот → API Token.\nПодробно: {error}"
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -160,28 +171,37 @@ def _bot() -> int:
     import asyncio  # noqa: PLC0415
     import logging  # noqa: PLC0415
 
-    from resto_analytics.bot.app import (  # noqa: PLC0415
-        BotConfigError,
-        check_settings,
-        run_polling,
-        setup_warning,
+    from aiogram.exceptions import (  # noqa: PLC0415
+        TelegramNetworkError,
+        TelegramUnauthorizedError,
     )
+
+    from resto_analytics.bot import app as bot_app  # noqa: PLC0415
     from resto_analytics.settings import AppSettings  # noqa: PLC0415
 
     settings = AppSettings()
     try:
-        check_settings(settings)
-    except BotConfigError as exc:
+        bot_app.check_settings(settings)
+    except bot_app.BotConfigError as exc:
         print(f"Ошибка: {exc}", file=sys.stderr)
         return EXIT_USAGE
-    if warning := setup_warning(settings):
+    if warning := bot_app.setup_warning(settings):
         print(f"Внимание: {warning}", file=sys.stderr)
-    logging.basicConfig(  # pragma: no cover — дальше сеть Telegram
+    logging.basicConfig(
         level=settings.log_level.upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    asyncio.run(run_polling(settings))  # pragma: no cover
-    return EXIT_OK  # pragma: no cover
+    try:
+        asyncio.run(bot_app.run_polling(settings))
+    except TelegramUnauthorizedError as exc:
+        print(f"Ошибка: {BAD_TOKEN.format(error=exc)}", file=sys.stderr)
+        return EXIT_USAGE
+    except TelegramNetworkError as exc:
+        print(f"Ошибка: {NO_TELEGRAM.format(error=exc)}", file=sys.stderr)
+        return EXIT_NETWORK
+    except KeyboardInterrupt:
+        print("Бот остановлен.", file=sys.stderr)
+    return EXIT_OK
 
 
 def main(argv: Sequence[str] | None = None) -> int:

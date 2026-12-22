@@ -86,11 +86,13 @@ async def run_polling(settings: AppSettings) -> None:  # pragma: no cover — с
         allowed_user_ids=settings.allowed_user_ids,
         max_upload_bytes=settings.max_upload_bytes,
     )
-    await bot.set_my_commands(COMMANDS)
-    if warning := setup_warning(settings):
-        logger.warning(warning)
-    logger.info("bot started, allowed users: %d", len(settings.allowed_user_ids))
     try:
+        # Первый запрос к Telegram: если сети нет или токен неверный, ошибка будет здесь,
+        # а сессия всё равно закроется в finally.
+        await bot.set_my_commands(COMMANDS)
+        if warning := setup_warning(settings):
+            logger.warning(warning)
+        logger.info("bot started, allowed users: %d", len(settings.allowed_user_ids))
         await dp.start_polling(bot)
     finally:
         await bot.session.close()

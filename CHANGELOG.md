@@ -2,6 +2,14 @@
 
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии — [SemVer](https://semver.org/lang/ru/).
 
+## [0.3.2] — 2026-12-22
+
+### Исправлено
+- Если при запуске бота нет связи с api.telegram.org или Telegram не принял токен,
+  `resto-analytics bot` пишет понятную причину и что проверить, а не traceback.
+- Сессия бота закрывается и при ошибке на старте (раньше — предупреждение «Unclosed client session»).
+- `Ctrl+C` останавливает бота без traceback.
+
 ## [0.3.1] — 2026-11-27
 
 ### Исправлено

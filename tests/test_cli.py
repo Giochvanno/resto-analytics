@@ -2,10 +2,12 @@ import json
 from pathlib import Path
 
 import pytest
+from aiogram.exceptions import TelegramNetworkError, TelegramUnauthorizedError
+from aiogram.methods import GetMe
 from openpyxl import load_workbook
 
 from resto_analytics import __version__
-from resto_analytics.cli import EXIT_BAD_INPUT, EXIT_OK, EXIT_USAGE, main
+from resto_analytics.cli import EXIT_BAD_INPUT, EXIT_NETWORK, EXIT_OK, EXIT_USAGE, main
 from resto_analytics.settings import AppSettings
 
 
@@ -129,3 +131,47 @@ def test_bot_with_empty_allow_list_starts_in_setup_mode(
     assert main(["bot"]) == EXIT_OK
     assert started == [frozenset()]
     assert "Внимание: RESTO_BOT_ALLOWED_USERS пуст" in capsys.readouterr().err
+
+
+@pytest.fixture
+def bot_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RESTO_BOT_TOKEN", "42:TEST")
+    monkeypatch.setenv("RESTO_BOT_ALLOWED_USERS", "111")
+    return monkeypatch
+
+
+def _failing_polling(error: BaseException):  # type: ignore[no-untyped-def]
+    async def fake(settings: AppSettings) -> None:
+        raise error
+
+    return fake
+
+
+def test_bot_without_internet_says_what_to_check(
+    bot_env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    error = TelegramNetworkError(method=GetMe(), message="Cannot connect to host api.telegram.org")
+    bot_env.setattr("resto_analytics.bot.app.run_polling", _failing_polling(error))
+    assert main(["bot"]) == EXIT_NETWORK
+    err = capsys.readouterr().err
+    assert "Нет связи с api.telegram.org" in err
+    assert "Test-NetConnection" in err
+    assert "Traceback" not in err
+
+
+def test_bot_with_revoked_token(
+    bot_env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    error = TelegramUnauthorizedError(method=GetMe(), message="Unauthorized")
+    bot_env.setattr("resto_analytics.bot.app.run_polling", _failing_polling(error))
+    assert main(["bot"]) == EXIT_USAGE
+    assert "Telegram не принял токен" in capsys.readouterr().err
+
+
+def test_bot_stopped_with_ctrl_c(
+    bot_env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bot_env.setattr("resto_analytics.bot.app.run_polling", _failing_polling(KeyboardInterrupt()))
+    assert main(["bot"]) == EXIT_OK
+    assert "Бот остановлен" in capsys.readouterr().err
