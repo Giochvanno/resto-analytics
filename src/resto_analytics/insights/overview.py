@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict
 from resto_analytics.config import MarginBase
 from resto_analytics.reports.data_checks import IssueKind
 from resto_analytics.reports.group_summary import GroupRow, SalesSummary
+from resto_analytics.reports.points import PointRow
 
 TOP_SELLERS = 3
 MARGIN_EXAMPLES = 2
@@ -49,6 +50,7 @@ class IssueFact(_Frozen):
 
 class MonthOverview(_Frozen):
     title: str
+    restaurant: str = ""
     date_from: date | None
     date_to: date | None
     reconciled: bool | None
@@ -64,14 +66,30 @@ class MonthOverview(_Frozen):
     best_margin: tuple[GroupFact, ...]
     worst_margin: tuple[GroupFact, ...]
     issues: tuple[IssueFact, ...]
+    point_count: int = 0
+    top_points: tuple[GroupFact, ...] = ()
+    """Точки сети с наибольшими продажами (только для OLAP-отчётов по складам)."""
+    best_point: GroupFact | None = None
+    worst_point: GroupFact | None = None
+    """Лучшая и худшая точка по коэффициенту — среди точек не меньше 2% продаж."""
 
     @property
     def issue_count(self) -> int:
         return sum(i.count for i in self.issues)
 
 
-def _fact(row: GroupRow) -> GroupFact:
+def _fact(row: GroupRow | PointRow) -> GroupFact:
     return GroupFact(name=row.name, sales=row.sales, coefficient=row.coefficient, share=row.share)
+
+
+def _point_extremes(points: tuple[PointRow, ...]) -> tuple[GroupFact | None, GroupFact | None]:
+    comparable = [
+        p for p in points if p.coefficient is not None and p.share >= MIN_SHARE_FOR_MARGIN
+    ]
+    if len(comparable) < 2:
+        return None, None
+    ranked = sorted(comparable, key=lambda p: (-(p.coefficient or 0), p.name))
+    return _fact(ranked[0]), _fact(ranked[-1])
 
 
 def build_overview(summary: SalesSummary) -> MonthOverview:
@@ -96,8 +114,10 @@ def build_overview(summary: SalesSummary) -> MonthOverview:
 
     total = summary.total
     rec = summary.reconciliation
+    best_point, worst_point = _point_extremes(summary.points)
     return MonthOverview(
         title=summary.meta.title,
+        restaurant=summary.meta.restaurant,
         date_from=summary.meta.date_from,
         date_to=summary.meta.date_to,
         reconciled=None if rec is None else rec.ok,
@@ -112,4 +132,8 @@ def build_overview(summary: SalesSummary) -> MonthOverview:
         best_margin=tuple(_fact(g) for g in best),
         worst_margin=tuple(_fact(g) for g in worst),
         issues=tuple(issues),
+        point_count=len(summary.points),
+        top_points=tuple(_fact(p) for p in summary.points[:TOP_SELLERS]),
+        best_point=best_point,
+        worst_point=worst_point,
     )

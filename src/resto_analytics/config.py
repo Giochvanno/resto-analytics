@@ -72,6 +72,10 @@ class SummaryConfig(BaseModel):
     service_percent: Decimal = Field(default=Decimal(10), ge=0, le=100)
     last_column: LastColumn = LastColumn.SHARE
     checks: ChecksConfig = Field(default_factory=ChecksConfig)
+    points: dict[str, str] = Field(default_factory=dict)
+    """Склад из OLAP-отчёта → точка, если автоматика склеила неправильно."""
+    merge_similar_points: bool = True
+    """Склеивать склады, чьи названия отличаются одной буквой (опечатка в iiko)."""
 
     @field_validator("group_overrides")
     @classmethod

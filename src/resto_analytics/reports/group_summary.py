@@ -31,6 +31,7 @@ from resto_analytics.reports.data_checks import (
     find_issues,
     reconcile,
 )
+from resto_analytics.reports.points import PointRow, PointSale, build_points
 
 
 class _Figures:
@@ -79,6 +80,7 @@ class ItemRow(_Figures):
     service: Decimal
     cost: Decimal
     margin_base: MarginBase
+    warehouse: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +107,8 @@ class SalesSummary:
     reconciliation: Reconciliation | None
     line_count: int
     excluded_lines: int
+    points: tuple[PointRow, ...] = ()
+    """Сводка по точкам сети — только для отчётов со складами (OLAP)."""
 
     def last_value(self, row: GroupRow) -> Decimal | None:
         if self.config.last_column is LastColumn.EFFICIENCY:
@@ -150,6 +154,7 @@ def build_group_summary(report: SalesReport, config: SummaryConfig | None = None
     items: dict[str, list[ItemRow]] = defaultdict(list)
     sources: dict[str, dict[str, None]] = defaultdict(dict)  # dict как упорядоченное множество
     checked: list[CheckedLine] = []
+    point_sales: list[PointSale] = []
     excluded = 0
 
     for line in report.lines:
@@ -165,6 +170,7 @@ def build_group_summary(report: SalesReport, config: SummaryConfig | None = None
             service=service_of(line, config),
             cost=line.cost,
             margin_base=config.margin_base,
+            warehouse=line.warehouse,
         )
         a = acc[target]
         a.sales_net += item.sales_net
@@ -172,6 +178,9 @@ def build_group_summary(report: SalesReport, config: SummaryConfig | None = None
         a.cost += item.cost
         sources[target][line.group] = None
         items[target].append(item)
+        point_sales.append(
+            PointSale(line.warehouse, target, item.sales_net, item.service, item.cost)
+        )
         checked.append(
             CheckedLine(
                 item=line.item,
@@ -222,4 +231,5 @@ def build_group_summary(report: SalesReport, config: SummaryConfig | None = None
         reconciliation=reconcile(report),
         line_count=len(report.lines),
         excluded_lines=excluded,
+        points=build_points(point_sales, config),
     )
