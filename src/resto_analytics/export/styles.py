@@ -22,11 +22,21 @@ WARN_FILL = PatternFill("solid", fgColor="FCEBC7")
 THIN = Side(style="thin", color="C9D0DC")
 BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 TOTAL_BORDER = Border(left=THIN, right=THIN, top=Side(style="medium", color=INK), bottom=THIN)
-BOLD = Font(bold=True, color=INK)
-TITLE = Font(bold=True, size=14, color=INK)
-MUTED = Font(size=9, color="5B6478")
-GREY = Font(color="8A93A6")
+FONT = "Calibri"  # без имени шрифта LibreOffice и превью в телефоне берут шрифт с засечками
+BOLD = Font(name=FONT, bold=True, color=INK)
+TITLE = Font(name=FONT, bold=True, size=14, color=INK)
+MUTED = Font(name=FONT, size=9, color="5B6478")
+GREY = Font(name=FONT, color="8A93A6")
 WRAP_CENTER = Alignment(wrap_text=True, vertical="center", horizontal="center")
+
+
+def fit_width_landscape(ws: Worksheet) -> None:
+    """При печати — альбомный лист, все столбцы на одной странице по ширине."""
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    if ws.sheet_properties.pageSetUpPr is not None:
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
 
 
 def num(value: Decimal) -> float:
