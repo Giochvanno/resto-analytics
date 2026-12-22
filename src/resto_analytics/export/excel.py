@@ -27,6 +27,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 from resto_analytics.config import LastColumn, MarginBase
 from resto_analytics.reports.data_checks import IssueKind
 from resto_analytics.reports.group_summary import GroupRow, SalesSummary
+from resto_analytics.reports.points import PointPart
 
 MONEY = "#,##0"
 COEF = "0.00"
@@ -106,6 +107,9 @@ def write_summary_xlsx(summary: SalesSummary, options: ExcelOptions | None = Non
     ws.title = "Сводка"
     _write_summary_sheet(ws, summary, options)
     _write_items_sheet(wb.create_sheet("Позиции"), summary, options)
+    if summary.points:
+        _write_points_sheet(wb.create_sheet("По точкам"), summary)
+        _write_matrix_sheet(wb.create_sheet("Категории × точки"), summary)
     if summary.issues:
         _write_issues_sheet(wb.create_sheet("Проверка данных"), summary)
 
@@ -133,7 +137,11 @@ def _write_summary_sheet(ws: Worksheet, summary: SalesSummary, options: ExcelOpt
     ws["B2"] = meta.title
     ws["B2"].font = _TITLE
     info = []
-    if meta.warehouses:
+    if meta.restaurant:
+        info.append(f"Ресторан: {meta.restaurant}")
+    if summary.points:
+        info.append(f"Точек: {len(summary.points)} — см. лист «По точкам»")
+    elif meta.warehouses:
         info.append("Склады: " + ", ".join(meta.warehouses))
     info.append(f"Позиций в файле: {summary.line_count}")
     ws["B3"] = " · ".join(info)
@@ -336,6 +344,88 @@ def _write_issues_sheet(ws: Worksheet, summary: SalesSummary) -> None:
         ws.cell(row=n, column=7, value=issue.row_number or None)
         ws.cell(row=n, column=8, value=issue.kind.hint)
     _finish_table(ws, heads, len(summary.issues) + 1, widths=(30, 40, 16, 14, 16, 12, 12, 60))
+
+
+def _write_points_sheet(ws: Worksheet, summary: SalesSummary) -> None:
+    """Точки и под каждой — её склады (бар, кухня), как в ручном расчёте."""
+    base = "с обслуживанием" if summary.config.margin_base is MarginBase.WITH_SERVICE else ""
+    heads = [
+        "Точка / склад",
+        f"Продажи{', ' + base if base else ''}, тг",
+        "Себестоимость, тг",
+        "Валовый доход, тг",
+        "Коэффициент",
+        "Доля в сети, %",
+    ]
+    _header_row(ws, heads)
+    n = 2
+
+    def put(name: str, part: PointPart, share: Decimal | None, *, bold: bool) -> None:
+        values: tuple[str | float, ...] = (
+            name,
+            _num(part.sales),
+            _num(part.cost),
+            _num(part.gross),
+            _ratio_or_dash(part.coefficient),
+            "" if share is None else float(share),
+        )
+        for col, value in enumerate(values, start=1):
+            cell = ws.cell(row=n, column=col, value=value)
+            cell.number_format = (
+                (MONEY, MONEY, MONEY, MONEY, COEF, PCT)[col - 1] if col > 1 else "@"
+            )
+            if bold:
+                cell.font = _BOLD
+
+    for point in summary.points:
+        put(point.name, point, point.share, bold=True)
+        n += 1
+        for warehouse in point.warehouses:
+            put(f"    {warehouse.name}", warehouse, None, bold=False)
+            n += 1
+    total = summary.total
+    put("Итого", total_part(summary), total.share, bold=True)
+    for col in range(1, len(heads) + 1):
+        ws.cell(row=n, column=col).fill = _TOTAL_FILL
+    _finish_table(ws, heads, 0, widths=(30, 18, 18, 18, 13, 14))
+
+
+def total_part(summary: SalesSummary) -> PointPart:
+    t = summary.total
+    return PointPart("Итого", t.sales_net, t.service, t.cost, t.margin_base)
+
+
+def _write_matrix_sheet(ws: Worksheet, summary: SalesSummary) -> None:
+    """Продажи: строки — категории, столбцы — точки. Видно, что где продаётся."""
+    points = summary.points
+    heads = ["Категория", *[p.name for p in points], "Итого"]
+    _header_row(ws, heads)
+    sales = {(c.name, p.name): c.sales for p in points for c in p.categories}
+    categories = sorted(
+        {c.name for p in points for c in p.categories},
+        key=lambda name: -sum(sales.get((name, p.name), Decimal(0)) for p in points),
+    )
+    for n, category in enumerate(categories, start=2):
+        ws.cell(row=n, column=1, value=category)
+        row_total = Decimal(0)
+        for col, point in enumerate(points, start=2):
+            value = sales.get((category, point.name), Decimal(0))
+            row_total += value
+            ws.cell(row=n, column=col, value=_num(value) if value else None).number_format = MONEY
+        cell = ws.cell(row=n, column=len(heads), value=_num(row_total))
+        cell.number_format = MONEY
+        cell.font = _BOLD
+    total_row = len(categories) + 2
+    ws.cell(row=total_row, column=1, value="Итого").font = _BOLD
+    for col, point in enumerate(points, start=2):
+        cell = ws.cell(row=total_row, column=col, value=_num(point.sales))
+        cell.number_format = MONEY
+        cell.font = _BOLD
+    grand = ws.cell(row=total_row, column=len(heads), value=_num(total_part(summary).sales))
+    grand.number_format = MONEY
+    grand.font = _BOLD
+    _finish_table(ws, heads, 0, widths=(22, *[14] * len(points), 16))
+    ws.freeze_panes = "B2"
 
 
 def _header_row(ws: Worksheet, heads: Sequence[str]) -> None:

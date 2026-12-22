@@ -21,10 +21,13 @@ from resto_analytics.insights import GroupFact, IssueFact, MonthOverview, build_
 from resto_analytics.insights.overview import IssueExample
 from resto_analytics.reports.data_checks import IssueKind
 from resto_analytics.reports.group_summary import SalesSummary
+from resto_analytics.reports.points import PointPart
 
 MAX_ITEMS_IN_GROUP = 20
 MAX_ISSUES_PER_KIND = 8
+MAX_CATEGORIES_IN_POINT = 15
 GROUP_BUTTONS_PER_ROW = 3
+POINT_BUTTONS_PER_ROW = 2
 
 
 class Action(StrEnum):
@@ -34,6 +37,8 @@ class Action(StrEnum):
     ISSUES = "i"
     EXCEL = "x"
     TOGGLE = "t"
+    POINTS = "p"
+    POINT = "q"
 
 
 class Nav(CallbackData, prefix="nav"):
@@ -79,6 +84,8 @@ HELP_TEXT = (
 def overview_view(summary: SalesSummary, report_id: int) -> View:
     ov = build_overview(summary)
     title = fmt.period_title(ov.date_from, ov.date_to, ov.title)
+    if ov.restaurant:
+        title = f"{ov.restaurant} · {title}"
     lines = [f"<b>📊 {escape(title)}</b>"]
     if ov.reconciled is True:
         lines.append("✓ сходится с итогом iiko")
@@ -99,6 +106,14 @@ def overview_view(summary: SalesSummary, report_id: int) -> View:
         lines += ["", f"Выгоднее всего: {_margins(ov.best_margin)}"]
     if ov.worst_margin:
         lines.append(f"Слабее всего: {_margins(ov.worst_margin)}")
+    if ov.top_points:
+        leaders = " · ".join(f"{escape(p.name)} {fmt.money(p.sales)}" for p in ov.top_points)
+        lines += ["", f"<b>По точкам</b> ({ov.point_count})", leaders]
+        if ov.best_point and ov.worst_point:
+            lines.append(
+                f"Наценка: лучше {escape(ov.best_point.name)} {fmt.coef(ov.best_point.coefficient)}"
+                f" · хуже {escape(ov.worst_point.name)} {fmt.coef(ov.worst_point.coefficient)}"
+            )
 
     lines.append("")
     if ov.issues:
@@ -138,18 +153,24 @@ def _issue_line(issue: IssueFact) -> str:
 def _overview_keyboard(ov: MonthOverview, report_id: int) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="📋 Все группы", callback_data=Nav(action=Action.GROUPS, report_id=report_id))
+    if ov.point_count:
+        kb.button(
+            text=f"🏪 По точкам ({ov.point_count})",
+            callback_data=Nav(action=Action.POINTS, report_id=report_id),
+        )
     if ov.issues:
         kb.button(
             text=f"⚠️ Проблемы ({ov.issue_count})",
             callback_data=Nav(action=Action.ISSUES, report_id=report_id),
         )
     kb.button(text="📎 Excel", callback_data=Nav(action=Action.EXCEL, report_id=report_id))
-    toggle = (
-        "Считать без обслуживания"
-        if ov.margin_base is MarginBase.WITH_SERVICE
-        else "Считать с обслуживанием"
-    )
-    kb.button(text=f"🔁 {toggle}", callback_data=Nav(action=Action.TOGGLE, report_id=report_id))
+    if ov.service:  # в отчёте без обслуживания переключать нечего
+        toggle = (
+            "Считать без обслуживания"
+            if ov.margin_base is MarginBase.WITH_SERVICE
+            else "Считать с обслуживанием"
+        )
+        kb.button(text=f"🔁 {toggle}", callback_data=Nav(action=Action.TOGGLE, report_id=report_id))
     kb.adjust(2)
     return kb.as_markup()
 
@@ -218,6 +239,70 @@ def group_view(summary: SalesSummary, report_id: int, index: int) -> View:
 
     kb = InlineKeyboardBuilder()
     kb.button(text="« Все группы", callback_data=Nav(action=Action.GROUPS, report_id=report_id))
+    _back(kb, report_id, text="« К обзору")
+    kb.adjust(2)
+    return View("\n".join(lines), kb.as_markup())
+
+
+# ---------- точки сети ----------
+
+
+def points_view(summary: SalesSummary, report_id: int) -> View:
+    title = fmt.period_title(summary.meta.date_from, summary.meta.date_to, summary.meta.title)
+    rows = [f"{'Точка':<9} {'Продажи':>9} {'Коэф':>5} {'Доля':>6}"]
+    for p in summary.points:
+        rows.append(
+            f"{fmt.clip(p.name, 9):<9} {fmt.money(p.sales, 2):>9} "
+            f"{fmt.coef_cell(p.coefficient):>5} {fmt.pct(p.share):>6}"
+        )
+    text = "\n".join(
+        [
+            f"<b>{escape(title)} · по точкам</b>",
+            f"<pre>{escape(chr(10).join(rows))}</pre>",
+            "Нажмите на точку, чтобы увидеть бар и кухню отдельно и её категории.",
+        ]
+    )
+    kb = InlineKeyboardBuilder()
+    for index, p in enumerate(summary.points):
+        kb.button(
+            text=p.name, callback_data=Nav(action=Action.POINT, report_id=report_id, index=index)
+        )
+    kb.adjust(POINT_BUTTONS_PER_ROW)
+    back = InlineKeyboardBuilder()
+    _back(back, report_id)
+    kb.attach(back)
+    return View(text, kb.as_markup())
+
+
+def _parts_table(title: str, parts: tuple[PointPart, ...]) -> str:
+    rows = [f"{title:<15} {'Продажи':>8} {'Коэф':>5}"]
+    for part in parts:
+        rows.append(
+            f"{fmt.clip(part.name, 15):<15} {fmt.money(part.sales, 2):>8} "
+            f"{fmt.coef_cell(part.coefficient):>5}"
+        )
+    return f"<pre>{escape(chr(10).join(rows))}</pre>"
+
+
+def point_view(summary: SalesSummary, report_id: int, index: int) -> View:
+    if not 0 <= index < len(summary.points):
+        return points_view(summary, report_id)
+    p = summary.points[index]
+    lines = [
+        f"<b>{escape(p.name)}</b> · {fmt.money(p.sales)} · "
+        f"коэф. {fmt.coef(p.coefficient)} · {fmt.pct(p.share)} сети"
+    ]
+    lines += ["<b>По складам</b>", _parts_table("Склад", p.warehouses)]
+    lines += [
+        "<b>По категориям</b>",
+        _parts_table("Категория", p.categories[:MAX_CATEGORIES_IN_POINT]),
+    ]
+    rest = len(p.categories) - MAX_CATEGORIES_IN_POINT
+    if rest > 0:
+        lines.append(f"и ещё {rest} — в Excel, лист «Категории × точки»")
+
+    kb = InlineKeyboardBuilder()
+    kb.button(text="« Все точки", callback_data=Nav(action=Action.POINTS, report_id=report_id))
     _back(kb, report_id, text="« К обзору")
     kb.adjust(2)
     return View("\n".join(lines), kb.as_markup())

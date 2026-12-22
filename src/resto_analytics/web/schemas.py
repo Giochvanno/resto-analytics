@@ -12,6 +12,7 @@ from resto_analytics.config import LastColumn, MarginBase, ServiceSource
 from resto_analytics.export.excel import last_column_title, margin_base_label
 from resto_analytics.reports.data_checks import DataIssue, Reconciliation
 from resto_analytics.reports.group_summary import GroupRow, ItemRow, SalesSummary
+from resto_analytics.reports.points import PointPart, PointRow
 
 # Внутри — Decimal, наружу — число с двумя знаками: так удобнее и JS, и Telegram-боту.
 Money = Annotated[Decimal, PlainSerializer(lambda v: float(round(v, 2)), return_type=float)]
@@ -129,8 +130,47 @@ class ReconciliationOut(BaseModel):
         )
 
 
+class PointPartOut(BaseModel):
+    name: str
+    sales: Money
+    cost: Money
+    gross: Money
+    coefficient: Ratio
+
+    @classmethod
+    def from_domain(cls, part: PointPart) -> PointPartOut:
+        return cls(
+            name=part.name,
+            sales=part.sales,
+            cost=part.cost,
+            gross=part.gross,
+            coefficient=part.coefficient,
+        )
+
+
+class PointOut(PointPartOut):
+    share: Ratio
+    warehouses: list[PointPartOut]
+    categories: list[PointPartOut]
+
+    @classmethod
+    def from_point(cls, point: PointRow) -> PointOut:
+        return cls(
+            name=point.name,
+            sales=point.sales,
+            cost=point.cost,
+            gross=point.gross,
+            coefficient=point.coefficient,
+            share=point.share,
+            warehouses=[PointPartOut.from_domain(w) for w in point.warehouses],
+            categories=[PointPartOut.from_domain(c) for c in point.categories],
+        )
+
+
 class MetaOut(BaseModel):
     title: str
+    restaurant: str
+    source_format: str
     period: str
     date_from: date | None
     date_to: date | None
@@ -156,12 +196,16 @@ class SummaryOut(BaseModel):
     reconciliation: ReconciliationOut | None
     line_count: int
     excluded_lines: int
+    points: list[PointOut]
+    """Точки сети — только для OLAP-отчёта по складам, иначе пусто."""
 
     @classmethod
     def from_domain(cls, s: SalesSummary) -> SummaryOut:
         return cls(
             meta=MetaOut(
                 title=s.meta.title,
+                restaurant=s.meta.restaurant,
+                source_format=s.meta.source_format,
                 period=s.meta.period_label,
                 date_from=s.meta.date_from,
                 date_to=s.meta.date_to,
@@ -183,6 +227,7 @@ class SummaryOut(BaseModel):
             ),
             line_count=s.line_count,
             excluded_lines=s.excluded_lines,
+            points=[PointOut.from_point(p) for p in s.points],
         )
 
 

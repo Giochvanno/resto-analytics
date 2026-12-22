@@ -25,6 +25,8 @@ from resto_analytics.bot.views import (
     groups_view,
     issues_view,
     overview_view,
+    point_view,
+    points_view,
 )
 from resto_analytics.config import MarginBase, SummaryConfig
 from resto_analytics.export.excel import summary_filename, write_summary_xlsx
@@ -166,6 +168,10 @@ def _view_for(action: Action, summary: SalesSummary, report_id: int, index: int)
         return group_view(summary, report_id, index)
     if action is Action.ISSUES:
         return issues_view(summary, report_id)
+    if action is Action.POINTS:
+        return points_view(summary, report_id)
+    if action is Action.POINT:
+        return point_view(summary, report_id, index)
     return overview_view(summary, report_id)
 
 

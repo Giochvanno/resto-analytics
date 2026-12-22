@@ -127,6 +127,8 @@ def render_table(summary: SalesSummary) -> str:
     out = [summary.meta.title, line(heads), "-" * (sum(widths) + 2 * (len(widths) - 1))]
     out += [line(r) for r in rows[:-1]]
     out += ["-" * len(out[-1]), line(rows[-1])]
+    if summary.points:
+        out += ["", *render_points(summary)]
     out.append(f"Доход, коэффициент и % — от {margin_base_label(summary)}.")
     out.append(f"% — {last_column_title(summary).lower()}")
     rec = summary.reconciliation
@@ -135,6 +137,28 @@ def render_table(summary: SalesSummary) -> str:
     if summary.issues:
         out.append(f"На что обратить внимание: {len(summary.issues)} позиц. (см. Excel)")
     return "\n".join(out)
+
+
+def render_points(summary: SalesSummary) -> list[str]:
+    heads = ["Точка", "Продажи", "Себест.", "Вал. доход", "Коэф.", "%"]
+    rows = [
+        [
+            p.name,
+            _fmt_money(p.sales),
+            _fmt_money(p.cost),
+            _fmt_money(p.gross),
+            _fmt_ratio(p.coefficient, 2),
+            _fmt_ratio(p.share, 1),
+        ]
+        for p in summary.points
+    ]
+    widths = [max(len(r[i]) for r in [heads, *rows]) for i in range(len(heads))]
+
+    def line(cells: Sequence[str]) -> str:
+        rest = (c.rjust(w) for c, w in zip(cells[1:], widths[1:], strict=True))
+        return "  ".join([cells[0].ljust(widths[0]), *rest])
+
+    return [f"По точкам ({len(summary.points)}):", line(heads), *[line(r) for r in rows]]
 
 
 def _summary(args: argparse.Namespace) -> int:
