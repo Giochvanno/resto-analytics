@@ -32,6 +32,9 @@ class SaleLine:
     """Номер строки в Excel — чтобы в ошибках можно было показать, где искать."""
     warehouse: str = ""
     """Склад, с которого продано (есть в OLAP-отчёте по складам). Склады собираются в точки."""
+    point: str = ""
+    """Точка, если она известна заранее (NEON Alisa выгружает один ресторан). Иначе точку
+    определяют по складу."""
 
     @property
     def service_surcharge(self) -> Decimal:
@@ -58,6 +61,11 @@ class ReportMeta:
     """Какой парсер прочитал файл: iiko_sales, iiko_olap…"""
     restaurant: str = ""
     """«Название ресторана» из шапки, если оно там есть."""
+
+    @property
+    def system(self) -> str:
+        """Учётная программа, из которой выгружен файл: так её и называем в подсказках."""
+        return "NEON Alisa" if self.source_format.startswith("alisa") else "iiko"
 
     @property
     def period_label(self) -> str:

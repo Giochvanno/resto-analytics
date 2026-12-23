@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from openpyxl import Workbook
+from openpyxl.styles import Font
 from openpyxl.worksheet.worksheet import Worksheet
 
 
@@ -461,3 +462,99 @@ def break_styles(data: bytes) -> bytes:
                 content = content.replace(b'<u val="single" />', b'<u val="true"/>')
             dst.writestr(item, content)
     return out.getvalue()
+
+
+@dataclass(frozen=True)
+class AlisaDish:
+    name: str
+    quantity: int
+    sales: int
+    cost: int
+
+
+# Посчитано вручную: продажи 345 500, себестоимость 91 500.
+# По меню: бар (пиво, кальян, лимонад) 248 000 / 56 000; кухня (шашлык, салат, соус) 92 500 /
+# 35 500; сертификата в меню нет — 5 000 / 0.
+ALISA_DISHES = (
+    AlisaDish("пиво  светлое 0,5", 100, 150_000, 50_000),  # регистр и пробелы — как бывает
+    AlisaDish("Кальян классический", 10, 80_000, 0),
+    AlisaDish("Шашлык из курицы", 20, 60_000, 25_000),
+    AlisaDish("Салат овощной", 15, 30_000, 10_000),
+    AlisaDish("Лимонад домашний", 12, 18_000, 6_000),
+    AlisaDish("Соус сырный", 5, 2_500, 500),
+    AlisaDish("Подарочный сертификат", 1, 5_000, 0),
+)
+
+
+def make_alisa_sales_xlsx(
+    dishes: Sequence[AlisaDish] = ALISA_DISHES, *, broken: bool = True, total: bool = True
+) -> bytes:
+    """«Отчет по блюдам» в разметке NEON Alisa: заголовок в A3, шапка в две строки."""
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.append([])
+    ws.append([])
+    ws.append(["Отчет по блюдам"])
+    ws["A3"].font = Font(underline="single")  # нужно, чтобы было что портить
+    ws.append([None, "№", "Наименование", "Кол-во", "Отпускные", None, "Закупочные", None,
+               "Наценка", None, "Средняя наценка", None])  # fmt: skip
+    ws.append([None, None, None, None, "Средняя цена", "Сумма", "Средняя цена", "Сумма",
+               "Средняя наценка", "Сумма", None, None])  # fmt: skip
+    for n, d in enumerate(dishes, start=1):
+        price = d.sales / d.quantity if d.quantity else 0
+        unit_cost = d.cost / d.quantity if d.quantity else 0
+        markup = round((d.sales - d.cost) / d.cost * 100, 2) if d.cost else None
+        ws.append([None, n, d.name, d.quantity, price, d.sales, unit_cost, d.cost,
+                   price - unit_cost, d.sales - d.cost, markup, None])  # fmt: skip
+    if total:
+        sales, cost = sum(d.sales for d in dishes), sum(d.cost for d in dishes)
+        ws.append([None, None, "Итого", sum(d.quantity for d in dishes), None, sales, None, cost,
+                   None, sales - cost, None, None])  # fmt: skip
+    buf = io.BytesIO()
+    wb.save(buf)
+    return break_styles(buf.getvalue()) if broken else buf.getvalue()
+
+
+@dataclass(frozen=True)
+class AlisaMenuItem:
+    name: str
+    category: str
+    warehouse: str
+    price: int = 1_000
+    cost: int = 300
+
+
+ALISA_MENU = (
+    AlisaMenuItem("Пиво светлое 0,5", "ПИВО", "Склад Бар", 1_500, 500),
+    AlisaMenuItem("Кальян классический", "КАЛЬЯНЫ", "Склад Бар", 8_000, 0),
+    AlisaMenuItem("Шашлык из курицы", "НА УГЛЯХ", "Склад Кухня", 3_000, 1_250),
+    AlisaMenuItem("Салат овощной", "САЛАТЫ", "Склад Кухня", 2_000, 667),
+    AlisaMenuItem("Лимонад домашний", "ЛИМОНАДЫ", "Склад Бар", 1_500, 500),
+    AlisaMenuItem("Соус сырный", "СОУСЫ", "Склад Кухня", 500, 100),
+    AlisaMenuItem("Соус сырный", "ПИЦЦА", "Склад Кухня", 500, 100),  # дубль в другой категории
+    AlisaMenuItem("Чай чёрный", "ГОРЯЧИЕ НАПИТКИ", "Склад Бар", 800, 100),  # не продавался
+)
+
+
+def make_alisa_menu_xlsx(
+    items: Sequence[AlisaMenuItem] = ALISA_MENU, *, broken: bool = True
+) -> bytes:
+    """Выгрузка «Блюда» NEON Alisa: время выгрузки в заголовке, латинская C в «Cебестоимость»."""
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.append([])
+    ws.append(["Блюда  2026-12-23 23:44:28"])
+    ws["A2"].font = Font(underline="single")
+    ws.append([])
+    ws.append([None, "№", "Наименование", "Цена", "Cебестоимость", "Наценка", "Наценка %",
+               "Категория", "Склад списания"])  # fmt: skip
+    for n, i in enumerate(items, start=1):
+        ratio = round(i.price / i.cost, 2) if i.cost else 0
+        ws.append([None, n, i.name, i.price, i.cost, i.price - i.cost, ratio, i.category,
+                   i.warehouse])  # fmt: skip
+    ws.append([None, None, "Итого", sum(i.price for i in items), sum(i.cost for i in items)])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return break_styles(buf.getvalue()) if broken else buf.getvalue()

@@ -179,7 +179,7 @@ def build_group_summary(report: SalesReport, config: SummaryConfig | None = None
         sources[target][line.group] = None
         items[target].append(item)
         point_sales.append(
-            PointSale(line.warehouse, target, item.sales_net, item.service, item.cost)
+            PointSale(line.warehouse, target, item.sales_net, item.service, item.cost, line.point)
         )
         checked.append(
             CheckedLine(

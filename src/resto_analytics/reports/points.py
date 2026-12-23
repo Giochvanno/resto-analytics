@@ -1,6 +1,7 @@
 """Точки сети: склады из OLAP-отчёта собираются в точки.
 
 У точки обычно два склада — «Центр бар» и «Центр кухня». Правила:
+0. Если отчёт сам знает точку (NEON Alisa выгружает один ресторан) — она и есть.
 1. Если склад указан в настройке points (summary.toml) — берём точку оттуда.
 2. Иначе отрезаем в конце «бар», «кухня» и т.п.: «Центр бар» → «Центр».
 3. Названия, которые отличаются одной буквой, считаем опечаткой в iiko и склеиваем:
@@ -108,6 +109,8 @@ class PointSale:
     sales_net: Decimal
     service: Decimal
     cost: Decimal
+    point: str = ""
+    """Точка, если её указал сам отчёт (NEON Alisa); иначе её находят по складу."""
 
 
 def _sum(name: str, sales: Sequence[PointSale], base: MarginBase) -> PointPart:
@@ -134,10 +137,10 @@ def build_points(sales: Sequence[PointSale], config: SummaryConfig) -> tuple[Poi
     if not with_warehouse:
         return ()
     base = config.margin_base
-    mapping = resolve_points((s.warehouse for s in with_warehouse), config)
+    mapping = resolve_points((s.warehouse for s in with_warehouse if not s.point), config)
     by_point: dict[str, list[PointSale]] = defaultdict(list)
     for s in with_warehouse:
-        by_point[mapping[s.warehouse]].append(s)
+        by_point[s.point or mapping[s.warehouse]].append(s)
 
     total = _sum("Итого", with_warehouse, base).sales
     rows = []
