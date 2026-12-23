@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import io
+import zipfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -443,3 +444,20 @@ def make_cashflow_xlsx(
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+# ---------- NEON Alisa ----------
+
+
+def break_styles(data: bytes) -> bytes:
+    """Портит стили так же, как NEON Alisa: <u val="true"/>. Excel это прощает, openpyxl — нет."""
+    src = zipfile.ZipFile(io.BytesIO(data))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            content = src.read(item)
+            if item.filename == "xl/styles.xml":
+                assert b'<u val="single" />' in content
+                content = content.replace(b'<u val="single" />', b'<u val="true"/>')
+            dst.writestr(item, content)
+    return out.getvalue()

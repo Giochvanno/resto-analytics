@@ -13,6 +13,7 @@ from typing import BinaryIO
 
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
+from openpyxl.workbook.workbook import Workbook
 
 from resto_analytics.parsing.errors import ParseError
 
@@ -23,6 +24,16 @@ _PERIOD = re.compile(
     r"с\s*(\d{1,2})\.(\d{1,2})\.(\d{2,4})\s*по\s*(\d{1,2})\.(\d{1,2})\.(\d{2,4})", re.I
 )
 _TOTAL = re.compile(r"^\s*итого", re.I)
+_BAD_UNDERLINE = re.compile(
+    rb'<u val="(?!single"|double"|singleAccounting"|doubleAccounting")[^"]*"\s*/>'
+)
+"""Подчёркивание с недопустимым значением (NEON Alisa пишет val="true"): Excel его прощает,
+openpyxl — нет. Заменяем на обычное подчёркивание; на цифры это не влияет."""
+_STYLES = "xl/styles.xml"
+CANT_OPEN = (
+    "Не получилось открыть файл как Excel (.xlsx). "
+    "Выгрузите отчёт из учётной программы заново в формате Excel."
+)
 
 Rows = Sequence[Sequence[object]]
 
@@ -76,18 +87,58 @@ class Sheet:
     rows: tuple[tuple[object, ...], ...]
 
 
+def repair_styles(data: bytes) -> bytes | None:
+    """Копия книги с исправленными стилями или None, если чинить нечего.
+
+    Сами данные не трогаем: меняется только оформление, которое мы всё равно не читаем.
+    """
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as src:
+            if _STYLES not in src.namelist():
+                return None
+            styles = src.read(_STYLES)
+            fixed = _BAD_UNDERLINE.sub(b"<u/>", styles)
+            if fixed == styles:
+                return None
+            out = io.BytesIO()
+            with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+                for item in src.infolist():
+                    dst.writestr(item, fixed if item.filename == _STYLES else src.read(item))
+    except zipfile.BadZipFile:
+        return None
+    return out.getvalue()
+
+
+_OPEN_ERRORS = (
+    zipfile.BadZipFile,
+    InvalidFileException,
+    KeyError,
+    OSError,
+    ValueError,
+    SyntaxError,  # битый XML внутри книги: ElementTree и lxml бросают наследников SyntaxError
+)
+
+
+def open_workbook(data: bytes) -> Workbook:
+    """Книга только для чтения значений. Битые стили чиним и пробуем ещё раз."""
+    try:
+        return load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    except _OPEN_ERRORS as exc:
+        repaired = repair_styles(data) if isinstance(exc, ValueError) else None
+        if repaired is None:
+            raise ParseError(CANT_OPEN) from exc
+        try:
+            return load_workbook(io.BytesIO(repaired), read_only=True, data_only=True)
+        except _OPEN_ERRORS as again:
+            raise ParseError(CANT_OPEN) from again
+
+
 def iter_sheets(source: bytes | BinaryIO | Path) -> Iterator[Sheet]:
     """Листы книги как списки строк. Бросает ParseError, если это не Excel."""
     data = read_bytes(source)
     if not data:
         raise ParseError("Файл пустой.")
-    try:
-        workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-    except (zipfile.BadZipFile, InvalidFileException, KeyError, OSError, ValueError) as exc:
-        raise ParseError(
-            "Не получилось открыть файл как Excel (.xlsx). "
-            "Выгрузите отчёт из iiko заново в формате Excel."
-        ) from exc
+    workbook = open_workbook(data)
     try:
         for sheet in workbook.worksheets:
             # Некоторые генераторы пишут неверный размер листа — пересчитываем.
