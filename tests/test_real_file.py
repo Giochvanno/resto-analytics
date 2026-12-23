@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from resto_analytics.domain.menu import Menu
+from resto_analytics.parsing import parse_report
 from resto_analytics.reports.cashflow import CashFlowSummary, CashIssueKind
 from resto_analytics.service import analyze, to_excel
 
@@ -28,6 +30,10 @@ def real_bytes() -> bytes:
 
 
 def test_real_export_reconciles_with_its_own_total(real_bytes: bytes) -> None:
+    document = parse_report(real_bytes)
+    if isinstance(document, Menu):  # список блюд NEON Alisa — справочник, сверять нечего
+        assert document.items
+        return
     summary = analyze(real_bytes)
     if isinstance(summary, CashFlowSummary):
         # формула владельца по каждому счёту + итоги статей и остатков совпадают с файлом
@@ -45,4 +51,6 @@ def test_real_export_reconciles_with_its_own_total(real_bytes: bytes) -> None:
 
 
 def test_real_export_builds_excel(real_bytes: bytes) -> None:
+    if isinstance(parse_report(real_bytes), Menu):
+        return
     assert to_excel(analyze(real_bytes)).content[:2] == b"PK"

@@ -24,6 +24,7 @@ from resto_analytics.config import (
     SummaryConfig,
     load_config,
 )
+from resto_analytics.domain.money import percent
 from resto_analytics.export.excel import (
     ExcelOptions,
     last_column_title,
@@ -32,7 +33,7 @@ from resto_analytics.export.excel import (
 from resto_analytics.parsing.errors import ParseError
 from resto_analytics.reports.cashflow import CashFlowSummary
 from resto_analytics.reports.group_summary import GroupRow, SalesSummary
-from resto_analytics.service import analyze, to_excel
+from resto_analytics.service import analyze, read_menu, to_excel
 from resto_analytics.settings import DEFAULT_CONFIG_PATH
 
 EXIT_OK = 0
@@ -63,6 +64,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="выгрузка из iiko (.xlsx): «Отчет о продажах» или «…о движении денежных средств»",
     )
     s.add_argument("-o", "--output", type=Path, help="куда сохранить сводку (.xlsx)")
+    s.add_argument(
+        "--menu",
+        type=Path,
+        help="NEON Alisa: выгрузка «Блюда» — категории, бар и кухня для «Отчета по блюдам»",
+    )
     s.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, help="файл настроек TOML")
     s.add_argument(
         "--margin-base",
@@ -144,17 +150,25 @@ def render_table(summary: SalesSummary) -> str:
 
 
 def render_points(summary: SalesSummary) -> list[str]:
-    heads = ["Точка", "Продажи", "Себест.", "Вал. доход", "Коэф.", "%"]
+    """Точки сети; если точка одна (ресторан NEON Alisa) — её бар и кухня."""
+    single = len(summary.points) == 1
+    title = "Бар и кухня:" if single else f"По точкам ({len(summary.points)}):"
+    heads = ["Склад" if single else "Точка", "Продажи", "Себест.", "Вал. доход", "Коэф.", "%"]
+    if single:
+        point = summary.points[0]
+        parts = [(w, percent(w.sales, point.sales)) for w in point.warehouses]
+    else:
+        parts = [(p, p.share) for p in summary.points]
     rows = [
         [
-            p.name,
-            _fmt_money(p.sales),
-            _fmt_money(p.cost),
-            _fmt_money(p.gross),
-            _fmt_ratio(p.coefficient, 2),
-            _fmt_ratio(p.share, 1),
+            part.name,
+            _fmt_money(part.sales),
+            _fmt_money(part.cost),
+            _fmt_money(part.gross),
+            _fmt_ratio(part.coefficient, 2),
+            _fmt_ratio(share, 1),
         ]
-        for p in summary.points
+        for part, share in parts
     ]
     widths = [max(len(r[i]) for r in [heads, *rows]) for i in range(len(heads))]
 
@@ -162,7 +176,7 @@ def render_points(summary: SalesSummary) -> list[str]:
         rest = (c.rjust(w) for c, w in zip(cells[1:], widths[1:], strict=True))
         return "  ".join([cells[0].ljust(widths[0]), *rest])
 
-    return [f"По точкам ({len(summary.points)}):", line(heads), *[line(r) for r in rows]]
+    return [title, line(heads), *[line(r) for r in rows]]
 
 
 def render_cashflow(summary: CashFlowSummary) -> str:
@@ -216,7 +230,8 @@ def _summary(args: argparse.Namespace) -> int:
         return EXIT_USAGE
     try:
         config = _config_from_args(args)
-        summary = analyze(args.input.read_bytes(), config)
+        menu = read_menu(args.menu.read_bytes()) if args.menu else None
+        summary = analyze(args.input.read_bytes(), config, menu)
     except (ParseError, ConfigError) as exc:
         print(f"Ошибка: {exc}", file=sys.stderr)
         return EXIT_BAD_INPUT

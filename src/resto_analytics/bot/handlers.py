@@ -25,17 +25,20 @@ from resto_analytics.bot.views import (
     group_view,
     groups_view,
     issues_view,
+    menu_saved_text,
     overview_view,
     point_view,
     points_view,
 )
 from resto_analytics.config import MarginBase, SummaryConfig
 from resto_analytics.domain.cashflow import CashFlowReport
+from resto_analytics.domain.menu import Menu
 from resto_analytics.domain.models import SalesReport
 from resto_analytics.parsing.errors import ParseError
 from resto_analytics.parsing.registry import parse_report
 from resto_analytics.reports.cashflow import CashFlowSummary, build_cashflow_summary
 from resto_analytics.reports.group_summary import SalesSummary, build_group_summary
+from resto_analytics.reports.menu_join import apply_menu, needs_menu
 from resto_analytics.service import to_excel
 
 logger = logging.getLogger(__name__)
@@ -101,6 +104,13 @@ async def on_document(
         return
 
     previous = store.get(message.chat.id)
+    if isinstance(report, Menu):
+        await _on_menu(message, store, config, report, previous)
+        return
+    if isinstance(report, SalesReport) and needs_menu(report):
+        menu = store.get_menu(message.chat.id)
+        if menu is not None:
+            report = apply_menu(report, menu).report
     base = previous.margin_base if previous else config.margin_base
     stored = store.save(message.chat.id, report, name, base)
     elapsed = (time.perf_counter() - started) * 1000
@@ -126,6 +136,28 @@ async def on_document(
             elapsed,
         )
         view = overview_view(summary, stored.report_id)
+    await message.answer(view.text, reply_markup=view.keyboard)
+
+
+async def _on_menu(
+    message: Message,
+    store: ReportStore,
+    config: SummaryConfig,
+    menu: Menu,
+    previous: StoredReport | None,
+) -> None:
+    """Список блюд Алисы: запоминаем и, если уже есть отчёт без категорий, пересчитываем его."""
+    store.save_menu(message.chat.id, menu)
+    if previous is None or not isinstance(previous.report, SalesReport):
+        await message.answer(menu_saved_text(menu))
+        return
+    if not needs_menu(previous.report):
+        await message.answer(menu_saved_text(menu))
+        return
+    joined = apply_menu(previous.report, menu)
+    await message.answer(menu_saved_text(menu, joined.missing))
+    stored = store.save(message.chat.id, joined.report, previous.filename, previous.margin_base)
+    view = overview_view(_summary(joined.report, stored.margin_base, config), stored.report_id)
     await message.answer(view.text, reply_markup=view.keyboard)
 
 

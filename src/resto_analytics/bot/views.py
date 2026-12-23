@@ -17,15 +17,20 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from resto_analytics.bot import format as fmt
 from resto_analytics.config import MarginBase
+from resto_analytics.domain.menu import Menu
 from resto_analytics.insights import GroupFact, IssueFact, MonthOverview, build_overview
 from resto_analytics.insights.overview import IssueExample
 from resto_analytics.reports.data_checks import IssueKind
 from resto_analytics.reports.group_summary import SalesSummary
+from resto_analytics.reports.menu_join import short_warehouse
 from resto_analytics.reports.points import PointPart
 
 MAX_ITEMS_IN_GROUP = 20
 MAX_ISSUES_PER_KIND = 8
 MAX_CATEGORIES_IN_POINT = 15
+MAX_AMBIGUOUS = 5
+DISH_FORMS = ("блюдо", "блюда", "блюд")
+CATEGORY_FORMS = ("категория", "категории", "категорий")
 GROUP_BUTTONS_PER_ROW = 3
 POINT_BUTTONS_PER_ROW = 2
 
@@ -62,10 +67,10 @@ SHORT_ISSUE = {
 }
 
 START_TEXT = (
-    "Здравствуйте! Я считаю сводки по выгрузкам из iiko.\n\n"
-    "• «Отчет о продажах» (.xlsx) — выручка, доход, что продаётся лучше всего, "
-    "точки сети и что проверить в учёте.\n"
-    "• «Отчет о движении денежных средств» — остаток на начало, приход, расход, "
+    "Здравствуйте! Я считаю сводки по выгрузкам из iiko и NEON Alisa.\n\n"
+    "• «Отчет о продажах» iiko или «Отчет по блюдам» Алисы (.xlsx) — выручка, доход, "
+    "что продаётся лучше всего, бар и кухня, точки сети и что проверить в учёте.\n"
+    "• «Отчет о движении денежных средств» iiko — остаток на начало, приход, расход, "
     "остаток на конец по каждому счёту и куда ушли деньги.\n\n"
     "Подробности и Excel — по кнопкам под обзором."
 )
@@ -73,6 +78,8 @@ HELP_TEXT = (
     "<b>Как пользоваться</b>\n"
     "1. В iiko выгрузите в Excel «Отчет о продажах» "
     "или «Отчет о движении денежных средств».\n"
+    "   В NEON Alisa — «Отчеты → Отчет по блюдам → Экспорт → Excel», а один раз "
+    "ещё и «Блюда → Блюда → Экспорт → Excel»: из него берутся категории, бар и кухня.\n"
     "2. Перешлите файл сюда.\n"
     "3. Под обзором есть кнопки: подробности, проверки, Excel.\n\n"
     "Доход и коэффициент по умолчанию считаются от продаж без обслуживания: "
@@ -90,9 +97,9 @@ def overview_view(summary: SalesSummary, report_id: int) -> View:
         title = f"{ov.restaurant} · {title}"
     lines = [f"<b>📊 {escape(title)}</b>"]
     if ov.reconciled is True:
-        lines.append("✓ сходится с итогом iiko")
+        lines.append("✓ сумма совпадает с «Итого» в файле")
     elif ov.reconciled is False:
-        lines.append("⚠️ не сходится с итогом iiko — проверьте выгрузку")
+        lines.append("⚠️ не совпадает с «Итого» в файле — проверьте выгрузку")
 
     lines += [
         "",
@@ -108,7 +115,13 @@ def overview_view(summary: SalesSummary, report_id: int) -> View:
         lines += ["", f"Выгоднее всего: {_margins(ov.best_margin)}"]
     if ov.worst_margin:
         lines.append(f"Слабее всего: {_margins(ov.worst_margin)}")
-    if ov.top_points:
+    if ov.departments:
+        parts = " · ".join(
+            f"{escape(d.name)} {fmt.money(d.sales)} ({fmt.coef(d.coefficient)})"
+            for d in ov.departments
+        )
+        lines += ["", "<b>Бар и кухня</b> (коэффициент в скобках)", parts]
+    elif ov.top_points:
         leaders = " · ".join(f"{escape(p.name)} {fmt.money(p.sales)}" for p in ov.top_points)
         lines += ["", f"<b>По точкам</b> ({ov.point_count})", leaders]
         if ov.best_point and ov.worst_point:
@@ -117,9 +130,17 @@ def overview_view(summary: SalesSummary, report_id: int) -> View:
                 f" · хуже {escape(ov.worst_point.name)} {fmt.coef(ov.worst_point.coefficient)}"
             )
 
+    if ov.categories_missing:
+        lines += [
+            "",
+            "<i>В «Отчете по блюдам» Алисы нет категорий. Пришлите один раз выгрузку "
+            "«Блюда → Блюда → Экспорт → Excel» — разложу продажи по категориям, "
+            "бару и кухне.</i>",
+        ]
+
     lines.append("")
     if ov.issues:
-        lines.append("<b>⚠️ Проверьте в iiko</b>")
+        lines.append(f"<b>⚠️ Проверьте в {ov.system}</b>")
         lines += [f"• {_issue_line(issue)}" for issue in ov.issues]
     else:
         lines.append("✓ Проблем в учёте не найдено")
@@ -155,7 +176,12 @@ def _issue_line(issue: IssueFact) -> str:
 def _overview_keyboard(ov: MonthOverview, report_id: int) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="📋 Все группы", callback_data=Nav(action=Action.GROUPS, report_id=report_id))
-    if ov.point_count:
+    if ov.departments:
+        kb.button(
+            text="🍸 Бар и кухня",
+            callback_data=Nav(action=Action.POINT, report_id=report_id, index=0),
+        )
+    elif ov.point_count:
         kb.button(
             text=f"🏪 По точкам ({ov.point_count})",
             callback_data=Nav(action=Action.POINTS, report_id=report_id),
@@ -227,7 +253,8 @@ def group_view(summary: SalesSummary, report_id: int, index: int) -> View:
     )
     lines = [head]
     if len(g.sources) > 1 or (g.sources and g.sources[0] != g.name):
-        lines.append(f"<i>Из групп iiko: {escape(', '.join(g.sources))}</i>")
+        system = summary.meta.system
+        lines.append(f"<i>Из групп {system}: {escape(', '.join(g.sources))}</i>")
     rows = [f"{'Позиция':<15} {'Продажи':>8} {'Коэф':>5}"]
     for item in g.items[:MAX_ITEMS_IN_GROUP]:
         rows.append(
@@ -290,9 +317,10 @@ def point_view(summary: SalesSummary, report_id: int, index: int) -> View:
     if not 0 <= index < len(summary.points):
         return points_view(summary, report_id)
     p = summary.points[index]
+    single = len(summary.points) == 1
+    share = "" if single else f" · {fmt.pct(p.share)} сети"
     lines = [
-        f"<b>{escape(p.name)}</b> · {fmt.money(p.sales)} · "
-        f"коэф. {fmt.coef(p.coefficient)} · {fmt.pct(p.share)} сети"
+        f"<b>{escape(p.name)}</b> · {fmt.money(p.sales)} · коэф. {fmt.coef(p.coefficient)}{share}"
     ]
     lines += ["<b>По складам</b>", _parts_table("Склад", p.warehouses)]
     lines += [
@@ -304,7 +332,8 @@ def point_view(summary: SalesSummary, report_id: int, index: int) -> View:
         lines.append(f"и ещё {rest} — в Excel, лист «Категории × точки»")
 
     kb = InlineKeyboardBuilder()
-    kb.button(text="« Все точки", callback_data=Nav(action=Action.POINTS, report_id=report_id))
+    if not single:
+        kb.button(text="« Все точки", callback_data=Nav(action=Action.POINTS, report_id=report_id))
     _back(kb, report_id, text="« К обзору")
     kb.adjust(2)
     return View("\n".join(lines), kb.as_markup())
@@ -314,7 +343,7 @@ def point_view(summary: SalesSummary, report_id: int, index: int) -> View:
 
 
 def issues_view(summary: SalesSummary, report_id: int) -> View:
-    lines = ["<b>⚠️ Что проверить в iiko</b>"]
+    lines = [f"<b>⚠️ Что проверить в {summary.meta.system}</b>"]
     if not summary.issues:
         lines.append("Проблем в учёте не найдено.")
     for kind in IssueKind:
@@ -337,3 +366,30 @@ def issues_view(summary: SalesSummary, report_id: int) -> View:
 
 def _back(kb: InlineKeyboardBuilder, report_id: int, text: str = "« Назад") -> None:
     kb.button(text=text, callback_data=Nav(action=Action.OVERVIEW, report_id=report_id))
+
+
+# ---------- список блюд NEON Alisa ----------
+
+
+def menu_saved_text(menu: Menu, missing: tuple[str, ...] | None = None) -> str:
+    """Ответ на загрузку «Блюд». missing — блюда последнего отчёта, которых нет в меню."""
+    warehouses = ", ".join(short_warehouse(w) for w in menu.warehouses) or "не указаны"
+    lines = [
+        f"<b>📋 Список блюд сохранён</b>: {fmt.plural(len(menu.items), DISH_FORMS)}, "
+        f"{fmt.plural(len(menu.categories), CATEGORY_FORMS)}, склады: {escape(warehouses)}.",
+        "Теперь «Отчет по блюдам» из Алисы раскладываю по категориям, бару и кухне.",
+    ]
+    if menu.ambiguous:
+        names = ", ".join(menu.ambiguous[:MAX_AMBIGUOUS])
+        lines.append(
+            f"<i>Одинаковые названия в разных категориях ({len(menu.ambiguous)}): "
+            f"{escape(names)} — беру первую.</i>"
+        )
+    if missing:
+        names = ", ".join(missing[:MAX_AMBIGUOUS])
+        more = f" и ещё {len(missing) - MAX_AMBIGUOUS}" if len(missing) > MAX_AMBIGUOUS else ""
+        lines.append(
+            f"⚠️ Нет в списке блюд ({len(missing)}): {escape(names)}{more} — "
+            "они в строке «Нет в меню»."
+        )
+    return "\n".join(lines)

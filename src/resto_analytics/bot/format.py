@@ -78,3 +78,17 @@ def _is_last_day(day: date) -> bool:
 def clip(text: str, width: int) -> str:
     """Обрезает для моноширинной таблицы: «Горячие напитки» → «Горячие н…»."""
     return text if len(text) <= width else text[: width - 1] + "…"
+
+
+def plural(count: int, forms: tuple[str, str, str]) -> str:
+    """«1 блюдо», «3 блюда», «5 блюд»: forms — для 1, для 2–4, для 5 и больше."""
+    tail = count % 100
+    if 11 <= tail <= 14:
+        word = forms[2]
+    elif tail % 10 == 1:
+        word = forms[0]
+    elif 2 <= tail % 10 <= 4:
+        word = forms[1]
+    else:
+        word = forms[2]
+    return f"{count} {word}"

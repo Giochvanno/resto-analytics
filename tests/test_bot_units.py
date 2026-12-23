@@ -97,7 +97,7 @@ def test_overview_without_issues_and_total() -> None:
 def test_overview_warns_when_totals_do_not_match() -> None:
     lines = [Line("Плов", "Плов", "Плов", 2, 1000, 400)]
     view = overview_view(summary_of(lines, total_override={"Выручка, тг.": 1.0}), 1)
-    assert "⚠️ не сходится с итогом iiko" in view.text
+    assert "⚠️ не совпадает с «Итого» в файле" in view.text
 
 
 def test_overview_with_service_offers_to_switch_back(sample_report: SalesReport) -> None:
@@ -120,7 +120,9 @@ def test_names_are_html_escaped() -> None:
     ):
         assert "<с>" not in view.text
         assert "<b>Акции</b>" not in view.text
-    assert "Бар &amp; кухня" in overview_view(summary, 1).text
+    # группа одна — в обзоре лучшие блюда, группа видна в списке групп
+    assert "Чай &lt;с&gt; молоком" in overview_view(summary, 1).text
+    assert "Бар &amp; кухня" in group_view(summary, 1, 0).text
 
 
 def test_group_view_out_of_range_falls_back_to_all_groups(sample_report: SalesReport) -> None:

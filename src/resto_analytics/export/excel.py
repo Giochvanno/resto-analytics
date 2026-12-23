@@ -254,7 +254,7 @@ def _notes(summary: SalesSummary) -> list[str]:
     if rec is not None:
         if rec.ok:
             notes.append(
-                "Сверка с итогом файла iiko: совпадает "
+                "Сверка с «Итого» в файле: совпадает "
                 f"({_money_text(rec.file_revenue)} тг с обслуживанием)."
             )
         else:
@@ -278,7 +278,7 @@ def _money_text(value: Decimal) -> str:
 def _write_items_sheet(ws: Worksheet, summary: SalesSummary, options: ExcelOptions) -> None:
     heads = [
         "Строка сводки",
-        "Группа в iiko",
+        f"Группа в {summary.meta.system}",
         "Позиция",
         "Количество",
         "Без обслуживания, тг",
@@ -323,7 +323,7 @@ def _write_issues_sheet(ws: Worksheet, summary: SalesSummary) -> None:
         "Продажи, тг",
         "Себестоимость, тг",
         "Коэффициент",
-        "Строка в файле iiko",
+        "Строка в исходном файле",
         "Подсказка",
     ]
     header_row(ws, heads)

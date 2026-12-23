@@ -134,7 +134,7 @@ def test_upload_shows_overview(env: BotEnv, sample_xlsx: bytes) -> None:
     assert len(env.session.sent(GetFile)) == 1
     reply = env.session.sent(SendMessage)[-1]
     assert "<b>📊 Ноябрь 2026</b>" in reply.text
-    assert "✓ сходится с итогом iiko" in reply.text
+    assert "✓ сумма совпадает с «Итого» в файле" in reply.text
     assert "Выручка <b>87 тыс</b> тг" in reply.text
     buttons = [b.text for row in reply.reply_markup.inline_keyboard for b in row]
     assert buttons == ["📋 Все группы", "⚠️ Проблемы (3)", "📎 Excel", "🔁 Считать с обслуживанием"]

@@ -1,6 +1,7 @@
 """Где бот держит последний загруженный отчёт каждого чата.
 
-Сейчас — в памяти процесса: после перезапуска бота файл нужно прислать заново.
+Сейчас — в памяти процесса: после перезапуска бота файл (и список блюд NEON Alisa)
+нужно прислать заново.
 Когда появится история в PostgreSQL, сюда встанет реализация на базе,
 а обработчики не изменятся — они работают через протокол ReportStore.
 """
@@ -13,6 +14,7 @@ from itertools import count
 from typing import Protocol
 
 from resto_analytics.config import MarginBase
+from resto_analytics.domain.menu import Menu
 from resto_analytics.parsing.registry import AnyReport
 
 DEFAULT_MAX_CHATS = 100
@@ -41,6 +43,12 @@ class ReportStore(Protocol):
         """Меняет настройки уже сохранённой загрузки (номер тот же)."""
         ...
 
+    def get_menu(self, chat_id: int) -> Menu | None:
+        """Список блюд NEON Alisa, присланный в этот чат."""
+        ...
+
+    def save_menu(self, chat_id: int, menu: Menu) -> None: ...
+
 
 class InMemoryReportStore:
     """Последний отчёт на чат; самые давние чаты вытесняются после max_chats."""
@@ -49,6 +57,7 @@ class InMemoryReportStore:
         if max_chats < 1:
             raise ValueError("max_chats должен быть больше нуля")
         self._items: OrderedDict[int, StoredReport] = OrderedDict()
+        self._menus: OrderedDict[int, Menu] = OrderedDict()
         self._max = max_chats
         self._ids = count(1)
 
@@ -71,6 +80,15 @@ class InMemoryReportStore:
     def update(self, chat_id: int, stored: StoredReport) -> None:
         if chat_id in self._items:
             self._items[chat_id] = stored
+
+    def get_menu(self, chat_id: int) -> Menu | None:
+        return self._menus.get(chat_id)
+
+    def save_menu(self, chat_id: int, menu: Menu) -> None:
+        self._menus[chat_id] = menu
+        self._menus.move_to_end(chat_id)
+        while len(self._menus) > self._max:
+            self._menus.popitem(last=False)
 
     def __len__(self) -> int:
         return len(self._items)

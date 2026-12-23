@@ -3,6 +3,7 @@
     GET  /                              страница: загрузить выгрузку и посмотреть сводку
     GET  /health                        проверка, что сервис жив
     POST /api/v1/sales-summary          отчёт о продажах → сводка в JSON
+                                        (NEON Alisa: + поле menu — выгрузка «Блюда»)
     POST /api/v1/sales-summary/xlsx     отчёт о продажах → сводка в Excel
     POST /api/v1/cash-flow              отчёт о движении денежных средств → JSON
     POST /api/v1/cash-flow/xlsx         отчёт о движении денежных средств → Excel
@@ -33,10 +34,12 @@ from resto_analytics.config import (
     SummaryConfig,
     load_config,
 )
+from resto_analytics.domain.menu import Menu
 from resto_analytics.export.excel import ExcelOptions
 from resto_analytics.parsing.errors import ParseError
 from resto_analytics.service import (
     cashflow_to_excel,
+    read_menu,
     summarize,
     summarize_cashflow,
     summarize_to_excel,
@@ -92,9 +95,10 @@ def create_app(settings: AppSettings | None = None, config: SummaryConfig | None
     async def sales_summary(
         data: Annotated[bytes, Depends(read_upload)],
         cfg: Annotated[SummaryConfig, Depends(request_config)],
+        menu: Annotated[Menu | None, Depends(read_menu_upload)],
     ) -> SummaryOut:
         started = time.perf_counter()
-        result = await run_in_threadpool(summarize, data, cfg)
+        result = await run_in_threadpool(summarize, data, cfg, menu)
         logger.info(
             "summary: %d lines, %d groups, %d issues, %.0f ms",
             result.line_count,
@@ -112,10 +116,11 @@ def create_app(settings: AppSettings | None = None, config: SummaryConfig | None
     async def sales_summary_xlsx(
         data: Annotated[bytes, Depends(read_upload)],
         cfg: Annotated[SummaryConfig, Depends(request_config)],
+        menu: Annotated[Menu | None, Depends(read_menu_upload)],
         formulas: Annotated[bool, Form()] = False,
     ) -> Response:
         result = await run_in_threadpool(
-            summarize_to_excel, data, cfg, ExcelOptions(formulas=formulas)
+            summarize_to_excel, data, cfg, ExcelOptions(formulas=formulas), menu
         )
         return _xlsx_response(result.content, result.filename)
 
@@ -183,6 +188,19 @@ async def read_upload(request: Request, file: Annotated[UploadFile, File()]) -> 
             f"Файл больше {settings.max_upload_mb:g} МБ.",
         )
     return data
+
+
+async def read_menu_upload(
+    request: Request, menu: Annotated[UploadFile | None, File()] = None
+) -> Menu | None:
+    """Необязательный список блюд NEON Alisa: категории, бар и кухня для «Отчета по блюдам»."""
+    if menu is None:
+        return None
+    data = await read_upload(request, menu)
+    try:
+        return await run_in_threadpool(read_menu, data)
+    except ParseError as exc:
+        raise HTTPException(422, f"Поле menu: {exc}") from exc
 
 
 def request_config(
