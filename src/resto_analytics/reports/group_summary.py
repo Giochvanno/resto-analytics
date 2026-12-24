@@ -219,7 +219,10 @@ def build_group_summary(report: SalesReport, config: SummaryConfig | None = None
             items=tuple(sorted(items[name], key=lambda i: (-i.sales, i.name))),
         )
         rows.append(replace(row, share=percent(row.sales, total.sales) or ZERO))
-    order = {name.casefold(): idx for idx, name in enumerate(config.row_order)}
+    # row_order — порядок строк из таблицы владельца для iiko; у других программ свои
+    # категории, их строки идут просто по продажам
+    row_order = config.row_order if report.meta.system == "iiko" else ()
+    order = {name.casefold(): idx for idx, name in enumerate(row_order)}
     rows.sort(key=lambda r: (order.get(r.name.casefold(), len(order)), -r.sales, r.name))
 
     return SalesSummary(

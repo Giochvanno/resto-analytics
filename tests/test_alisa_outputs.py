@@ -309,10 +309,40 @@ def test_menu_is_kept_per_chat_and_evicted() -> None:
 # ---------- Excel ----------
 
 
+def test_excel_for_one_restaurant(joined: SalesSummary) -> None:
+    wb = load_workbook(io.BytesIO(write_summary_xlsx(joined)))
+    assert wb.sheetnames == ["Сводка", "Позиции", "Бар и кухня", "Проверка данных"]
+    summary_ws = wb["Сводка"]
+    assert summary_ws["B5"].value == "ПИВО"  # по продажам, без порядка строк из iiko
+    assert "Бар и кухня — см. лист «Бар и кухня»" in str(summary_ws["B3"].value)
+    assert summary_ws.column_dimensions["D"].hidden  # обслуживания у Алисы нет
+    assert summary_ws.column_dimensions["E"].hidden
+    assert wb["Позиции"].column_dimensions["F"].hidden
+
+    dep = wb["Бар и кухня"]
+    rows = [tuple(r) for r in dep.iter_rows(values_only=True)]
+    assert rows[1][:5] == ("Бар", 248_000, 56_000, 192_000, pytest.approx(4.43, abs=0.01))
+    assert rows[1][5] == pytest.approx(71.78, abs=0.01)
+    assert rows[4][:2] == ("Итого", 345_500)
+    assert rows[6] == ("Строка сводки", "Бар", "Кухня", "Без склада", "Итого", None)
+    assert rows[7][:5] == ("ПИВО", 150_000, None, None, 150_000)
+
+
+def test_iiko_excel_keeps_service_and_order() -> None:
+    summary = summarize(make_iiko_xlsx(SAMPLE_LINES))
+    wb = load_workbook(io.BytesIO(write_summary_xlsx(summary)))
+    ws = wb["Сводка"]
+    assert not ws.column_dimensions["D"].hidden
+    assert [ws.cell(row=5 + i, column=2).value for i in range(3)] == [
+        g.name for g in summary.groups[:3]
+    ]
+    assert summary.groups[0].name == "Бар"  # порядок строк владельца для iiko
+
+
 def test_excel_names_alisa(joined: SalesSummary) -> None:
     wb = load_workbook(io.BytesIO(write_summary_xlsx(joined)))
     assert "Группа в NEON Alisa" in [c.value for c in wb["Позиции"][1]]
-    assert "По точкам" in wb.sheetnames
+    assert "Бар и кухня" in wb.sheetnames
 
 
 # ---------- CLI ----------
@@ -334,6 +364,8 @@ def test_cli_with_menu(
     assert main([*args, "--config", str(tmp_path / "none.toml")]) == EXIT_OK
     out = capsys.readouterr().out
     assert "КАЛЬЯНЫ" in out
+    assert "Обсл." not in out  # обслуживания нет — нет и столбцов
+    assert out.splitlines()[1].split()[:2] == ["Группа", "Продажи"]
     assert "Бар и кухня:" in out
     assert re.search(r"Бар\s+248 000\s+56 000\s+192 000\s+4,43\s+71,8", out)
 
@@ -389,7 +421,7 @@ def test_api_without_menu_and_xlsx(client: TestClient) -> None:
         files={"file": ("отчет.xlsx", SALES), "menu": ("блюда.xlsx", MENU_FILE)},
     )
     assert resp.status_code == 200
-    assert "По точкам" in load_workbook(io.BytesIO(resp.content)).sheetnames
+    assert "Бар и кухня" in load_workbook(io.BytesIO(resp.content)).sheetnames
 
 
 def test_api_errors(client: TestClient) -> None:

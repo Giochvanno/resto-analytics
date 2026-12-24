@@ -20,9 +20,11 @@ from decimal import Decimal
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment
+from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 from resto_analytics.config import LastColumn, MarginBase
+from resto_analytics.domain.money import percent
 from resto_analytics.export.styles import (
     BOLD,
     BORDER,
@@ -89,6 +91,12 @@ def _set(ws: Worksheet, ref: str, value: object, fmt: str | None = None) -> None
         cell.number_format = fmt
 
 
+def has_service(summary: SalesSummary) -> bool:
+    """Есть ли в отчёте обслуживание. Нет (как в «Отчете по блюдам» NEON Alisa) — его
+    столбцы не показываем."""
+    return summary.total.service != 0
+
+
 def _ratio_or_dash(value: Decimal | None) -> float | str:
     return DASH if value is None else float(value)
 
@@ -101,7 +109,9 @@ def write_summary_xlsx(summary: SalesSummary, options: ExcelOptions | None = Non
     ws.title = "Сводка"
     _write_summary_sheet(ws, summary, options)
     _write_items_sheet(wb.create_sheet("Позиции"), summary, options)
-    if summary.points:
+    if len(summary.points) == 1:  # один ресторан (NEON Alisa): вместо точек — бар и кухня
+        _write_departments_sheet(wb.create_sheet(DEPARTMENTS_SHEET), summary)
+    elif summary.points:
         _write_points_sheet(wb.create_sheet("По точкам"), summary)
         _write_matrix_sheet(wb.create_sheet("Категории × точки"), summary)
     if summary.issues:
@@ -111,6 +121,8 @@ def write_summary_xlsx(summary: SalesSummary, options: ExcelOptions | None = Non
     wb.save(buffer)
     return buffer.getvalue()
 
+
+DEPARTMENTS_SHEET = "Бар и кухня"
 
 SUMMARY_HEADS = (
     "Продажа по группам",
@@ -133,7 +145,9 @@ def _write_summary_sheet(ws: Worksheet, summary: SalesSummary, options: ExcelOpt
     info = []
     if meta.restaurant:
         info.append(f"Ресторан: {meta.restaurant}")
-    if summary.points:
+    if len(summary.points) == 1:
+        info.append(f"Бар и кухня — см. лист «{DEPARTMENTS_SHEET}»")
+    elif summary.points:
         info.append(f"Точек: {len(summary.points)} — см. лист «По точкам»")
     elif meta.warehouses:
         info.append("Склады: " + ", ".join(meta.warehouses))
@@ -166,6 +180,9 @@ def _write_summary_sheet(ws: Worksheet, summary: SalesSummary, options: ExcelOpt
     for col, width in zip("A" + _SUMMARY_COLS, widths, strict=True):
         ws.column_dimensions[col].width = width
     ws.freeze_panes = "C5"
+    if not has_service(summary):  # нечего показывать: столбцы скрыты, формулы целы
+        for col in "DE":
+            ws.column_dimensions[col].hidden = True
     ws.page_setup.orientation = "landscape"
     ws.page_setup.fitToWidth = 1
     if ws.sheet_properties.pageSetUpPr is not None:
@@ -313,6 +330,9 @@ def _write_items_sheet(ws: Worksheet, summary: SalesSummary, options: ExcelOptio
             ws.cell(row=n, column=10).number_format = COEF
             n += 1
     finish_table(ws, heads, n - 1, widths=(16, 20, 44, 11, 15, 14, 15, 15, 15, 12))
+    if not has_service(summary):
+        for letter in "FG":
+            ws.column_dimensions[letter].hidden = True
 
 
 def _write_issues_sheet(ws: Worksheet, summary: SalesSummary) -> None:
@@ -420,3 +440,58 @@ def _write_matrix_sheet(ws: Worksheet, summary: SalesSummary) -> None:
     grand.font = BOLD
     finish_table(ws, heads, 0, widths=(22, *[14] * len(points), 16))
     ws.freeze_panes = "B2"
+
+
+def _department_sales(summary: SalesSummary) -> dict[tuple[str, str], Decimal]:
+    """Продажи по (строка сводки, склад) — из позиций: у каждой известен её склад."""
+    sales: dict[tuple[str, str], Decimal] = {}
+    for group in summary.groups:
+        for item in group.items:
+            key = (group.name, item.warehouse)
+            sales[key] = sales.get(key, Decimal(0)) + item.sales
+    return sales
+
+
+def _write_departments_sheet(ws: Worksheet, summary: SalesSummary) -> None:
+    """Один ресторан: вверху бар и кухня с коэффициентом, ниже — что из чего продано."""
+    point = summary.points[0]
+    heads = ["Склад", "Продажи, тг", "Себестоимость, тг", "Валовый доход, тг", "Коэффициент",
+             "Доля в продажах, %"]  # fmt: skip
+    header_row(ws, heads)
+    rows: list[tuple[str, PointPart]] = [(w.name, w) for w in point.warehouses]
+    rows.append(("Итого", total_part(summary)))
+    for n, (name, part) in enumerate(rows, start=2):
+        share = percent(part.sales, point.sales)
+        values: tuple[str | float, ...] = (
+            name,
+            num(part.sales),
+            num(part.cost),
+            num(part.gross),
+            _ratio_or_dash(part.coefficient),
+            "" if share is None else float(share),
+        )
+        for col, value in enumerate(values, start=1):
+            cell = ws.cell(row=n, column=col, value=value)
+            cell.number_format = (
+                (MONEY, MONEY, MONEY, MONEY, COEF, PCT)[col - 1] if col > 1 else "@"
+            )
+            if name == "Итого":
+                cell.font = BOLD
+                cell.fill = TOTAL_FILL
+
+    warehouses = [w.name for w in point.warehouses]
+    sales = _department_sales(summary)
+    top = len(rows) + 3  # пустая строка между таблицами
+    header_row(ws, ["Строка сводки", *warehouses, "Итого"], row=top)
+    for n, group in enumerate(sorted(summary.groups, key=lambda g: -g.sales), start=top + 1):
+        ws.cell(row=n, column=1, value=group.name)
+        for col, warehouse in enumerate(warehouses, start=2):
+            amount = sales.get((group.name, warehouse), Decimal(0))
+            cell = ws.cell(row=n, column=col, value=num(amount) if amount else None)
+            cell.number_format = MONEY
+        total = ws.cell(row=n, column=len(warehouses) + 2, value=num(group.sales))
+        total.number_format = MONEY
+        total.font = BOLD
+    for col, width in enumerate((26, 17, 17, 17, 13, 14), start=1):
+        ws.column_dimensions[get_column_letter(col)].width = width
+    ws.freeze_panes = "A2"

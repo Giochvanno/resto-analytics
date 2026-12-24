@@ -27,6 +27,7 @@ from resto_analytics.config import (
 from resto_analytics.domain.money import percent
 from resto_analytics.export.excel import (
     ExcelOptions,
+    has_service,
     last_column_title,
     margin_base_label,
 )
@@ -107,16 +108,20 @@ def _fmt_ratio(value: Decimal | None, digits: int) -> str:
 
 
 def render_table(summary: SalesSummary) -> str:
+    service = has_service(summary)  # нет обслуживания (NEON Alisa) — нет и его столбцов
     heads = ["Группа", "Без обсл.", "Обсл.", "С обсл.", "Себест.", "Вал. доход", "Коэф.", "%"]
+    if not service:
+        heads = ["Группа", "Продажи", "Себест.", "Вал. доход", "Коэф.", "%"]
     rows: list[list[str]] = []
 
     def add(row: GroupRow) -> None:
+        sales = [_fmt_money(row.sales_net)]
+        if service:
+            sales += [_fmt_money(row.service), _fmt_money(row.sales_total)]
         rows.append(
             [
                 row.name,
-                _fmt_money(row.sales_net),
-                _fmt_money(row.service),
-                _fmt_money(row.sales_total),
+                *sales,
                 _fmt_money(row.cost),
                 _fmt_money(row.gross),
                 _fmt_ratio(row.coefficient, 2),
