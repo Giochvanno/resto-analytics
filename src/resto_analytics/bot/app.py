@@ -11,7 +11,8 @@ from aiogram.types import BotCommand
 
 from resto_analytics.bot.access import AllowListMiddleware
 from resto_analytics.bot.answers import HintAnswerer, QuestionAnswerer
-from resto_analytics.bot.handlers import build_router
+from resto_analytics.bot.handlers import build_router, on_error
+from resto_analytics.bot.queue import FileQueueMiddleware
 from resto_analytics.bot.store import InMemoryReportStore, ReportStore
 from resto_analytics.config import SummaryConfig, load_config
 from resto_analytics.settings import AppSettings
@@ -43,8 +44,10 @@ def create_dispatcher(
         answerer=answerer if answerer is not None else HintAnswerer(),
         max_upload_bytes=max_upload_bytes,
     )
+    dp.errors.register(on_error)
     access = AllowListMiddleware(allowed_user_ids)
     dp.message.outer_middleware(access)
+    dp.message.outer_middleware(FileQueueMiddleware())  # после доступа: чужих в очередь не ставим
     dp.callback_query.outer_middleware(access)
     dp.include_router(build_router())
     return dp

@@ -47,6 +47,8 @@ class FakeSession(BaseSession):
         self.requests: list[TelegramMethod[Any]] = []
         self.files: dict[str, bytes] = {}
         self.edit_error: str | None = None
+        self.download_errors: list[Exception] = []
+        """Ошибки скачивания по очереди: каждая попытка забирает первую."""
 
     async def make_request(
         self,
@@ -75,6 +77,8 @@ class FakeSession(BaseSession):
         chunk_size: int = 65536,  # noqa: ARG002
         raise_for_status: bool = True,  # noqa: ARG002
     ) -> AsyncGenerator[bytes, None]:
+        if self.download_errors:
+            raise self.download_errors.pop(0)
         yield self.files[url.rsplit("/", 1)[-1]]
 
     async def close(self) -> None:

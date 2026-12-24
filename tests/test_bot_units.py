@@ -1,3 +1,4 @@
+import asyncio
 from datetime import date
 from decimal import Decimal
 
@@ -7,6 +8,7 @@ from pydantic import SecretStr
 
 from resto_analytics.bot import format as fmt
 from resto_analytics.bot.app import BotConfigError, check_settings, create_bot, setup_warning
+from resto_analytics.bot.queue import ChatQueue
 from resto_analytics.bot.store import InMemoryReportStore
 from resto_analytics.bot.views import (
     MAX_ISSUES_PER_KIND,
@@ -223,3 +225,20 @@ def test_empty_allow_list_starts_in_setup_mode() -> None:
 def test_create_bot_uses_html() -> None:
     bot = create_bot("42:TEST")
     assert bot.default.parse_mode == ParseMode.HTML
+
+
+def test_chat_queue_keeps_order_and_forgets_idle_chats() -> None:
+    queue = ChatQueue()
+    done: list[int] = []
+
+    async def job(n: int, delay: float) -> None:
+        async with queue.turn(111):
+            await asyncio.sleep(delay)
+            done.append(n)
+
+    async def main() -> None:
+        await asyncio.gather(job(1, 0.02), job(2, 0), job(3, 0.01))
+
+    asyncio.run(main())
+    assert done == [1, 2, 3]  # кто раньше встал в очередь, тот раньше и закончил
+    assert len(queue) == 0

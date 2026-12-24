@@ -9,9 +9,10 @@ import time
 from dataclasses import replace
 
 from aiogram import Bot, F, Router
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNetworkError
 from aiogram.filters import Command, CommandStart
-from aiogram.types import BufferedInputFile, CallbackQuery, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, Document, ErrorEvent, Message
+from aiohttp import ClientError
 
 from resto_analytics.bot.answers import SEND_FILE, QuestionAnswerer
 from resto_analytics.bot.cash_views import CashAction, CashNav, cash_overview_view, cash_view_for
@@ -59,6 +60,14 @@ TOO_BIG = "Файл больше {limit:g} МБ. Это точно выгруз�
 CANT_READ = "Не получилось прочитать файл.\n\n{error}"
 EXPIRED = "Отчёт уже не в памяти бота. Пришлите файл ещё раз."
 STALE = "Это кнопки старого отчёта. Используйте последний обзор."
+DOWNLOAD_FAILED = "Не получилось скачать файл из Telegram — похоже, сбой сети. Пришлите ещё раз."
+FAILED = "Что-то пошло не так — ошибку я записал. Пришлите файл ещё раз."
+FAILED_BUTTON = "Что-то пошло не так — ошибку я записал. Нажмите ещё раз или пришлите файл заново."
+OUTDATED_BUTTON = "Эта кнопка устарела. Пришлите файл ещё раз."
+TELEGRAM_FILE_LIMIT = 20 * 1024 * 1024
+"""Файлы больше 20 МБ Telegram боту не отдаёт."""
+DOWNLOAD_ATTEMPTS = 2
+_NETWORK_ERRORS = (TelegramNetworkError, ClientError, TimeoutError)
 
 
 def build_router() -> Router:
@@ -72,7 +81,27 @@ def build_router() -> Router:
     router.callback_query.register(on_nav, Nav.filter())
     router.callback_query.register(on_cash, CashNav.filter())
     router.callback_query.register(on_box, BoxNav.filter())
+    router.callback_query.register(on_unknown_button)
     return router
+
+
+async def on_error(event: ErrorEvent) -> bool:
+    """Любой сбой: записать в лог и сказать человеку, а не молчать с крутящейся кнопкой."""
+    update = event.update
+    logger.error("bot failed on update %s", update.update_id, exc_info=event.exception)
+    try:
+        if update.message is not None:
+            await update.message.answer(FAILED)
+        elif update.callback_query is not None:
+            await update.callback_query.answer(FAILED_BUTTON, show_alert=True)
+    except TelegramAPIError:  # если лежит сама связь с Telegram, ответить некому
+        logger.warning("could not report the failure to the user")
+    return True
+
+
+async def on_unknown_button(callback: CallbackQuery) -> None:
+    """Кнопка, которую не узнал ни один обработчик, — например, от прошлой версии бота."""
+    await callback.answer(OUTDATED_BUTTON, show_alert=True)
 
 
 async def on_start(message: Message) -> None:
@@ -92,23 +121,18 @@ async def on_document(
 ) -> None:
     document = message.document
     assert document is not None  # гарантирует фильтр F.document
-    name = document.file_name or ""
-    lowered = name.lower()
-    if lowered.endswith(".xls"):
-        await message.answer(OLD_XLS)
-        return
-    if not lowered.endswith(XLSX_SUFFIXES):
-        await message.answer(NOT_EXCEL)
-        return
-    if document.file_size and document.file_size > max_upload_bytes:
-        await message.answer(TOO_BIG.format(limit=max_upload_bytes / 1024 / 1024))
+    if refusal := _refusal(document, max_upload_bytes):
+        await message.answer(refusal)
         return
 
+    name = document.file_name or ""
     started = time.perf_counter()
-    buffer = io.BytesIO()
-    await bot.download(document, destination=buffer)
+    data = await _download(bot, document)
+    if data is None:
+        await message.answer(DOWNLOAD_FAILED)
+        return
     try:
-        report = await asyncio.to_thread(parse_report, buffer.getvalue())
+        report = await asyncio.to_thread(parse_report, data)
     except ParseError as exc:
         await message.answer(CANT_READ.format(error=exc))
         return
@@ -160,6 +184,32 @@ async def on_document(
         )
         view = overview_view(summary, stored.report_id)
     await message.answer(view.text, reply_markup=view.keyboard)
+
+
+def _refusal(document: Document, max_upload_bytes: int) -> str | None:
+    """Почему файл даже не скачиваем: не Excel или слишком большой."""
+    lowered = (document.file_name or "").lower()
+    if lowered.endswith(".xls"):
+        return OLD_XLS
+    if not lowered.endswith(XLSX_SUFFIXES):
+        return NOT_EXCEL
+    limit = min(max_upload_bytes, TELEGRAM_FILE_LIMIT)
+    if document.file_size and document.file_size > limit:
+        return TOO_BIG.format(limit=limit / 1024 / 1024)
+    return None
+
+
+async def _download(bot: Bot, document: Document) -> bytes | None:
+    """Файл из Telegram. Сбой сети — ещё одна попытка; не вышло и со второй — None."""
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        buffer = io.BytesIO()
+        try:
+            await bot.download(document, destination=buffer)
+        except _NETWORK_ERRORS as exc:
+            logger.warning("download failed, attempt %d: %s", attempt, exc)
+            continue
+        return buffer.getvalue()
+    return None
 
 
 def _prepare_sales(report: SalesReport, store: ReportStore, chat_id: int) -> SalesReport:

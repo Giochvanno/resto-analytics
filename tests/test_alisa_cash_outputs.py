@@ -3,6 +3,7 @@ CLI, API и Excel."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import re
@@ -13,6 +14,7 @@ from pathlib import Path
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.methods import EditMessageText, SendDocument, SendMessage
+from aiogram.types import Update
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
@@ -183,9 +185,21 @@ class Env:
         self._n = 0
 
     def upload(self, data: bytes) -> None:
+        run(feed(self.dp, self.bot, self._document(data)))
+
+    def upload_batch(self, *files: bytes) -> None:
+        """Как пачка в Telegram: отдельные сообщения, которые бот обрабатывает одновременно."""
+
+        async def batch() -> None:
+            updates = [self._document(data) for data in files]
+            await asyncio.gather(*(feed(self.dp, self.bot, u) for u in updates))
+
+        run(batch())
+
+    def _document(self, data: bytes) -> Update:
         self._n += 1
         self.session.files[f"f{self._n}"] = data
-        run(feed(self.dp, self.bot, document_update(f"f{self._n}", "report.xlsx")))
+        return document_update(f"f{self._n}", "report.xlsx")
 
     def press(self, data: str) -> None:
         run(feed(self.dp, self.bot, callback_update(data)))
@@ -224,6 +238,19 @@ def test_expenses_first_then_cash(env: Env) -> None:
     assert "Пришлите «Отчет по кассе»" in env.replies()[-1]
     env.upload(CASHBOX)
     assert "Зарплата 90 тыс · Поставщик овощей 60 тыс" in env.replies()[-1]
+
+
+def test_batch_is_handled_in_order(env: Env) -> None:
+    """Пачка из четырёх файлов: каждый раз тот же результат, в порядке отправки."""
+    env.upload_batch(CASHBOX, DETAILS, make_alisa_menu_xlsx(), make_alisa_sales_xlsx())
+    replies = env.replies()
+    assert replies[0].startswith("💰 Касса")
+    assert "Статьи в сводке кассы теперь точные" in replies[1]
+    assert replies[2].startswith("💰 Касса")
+    assert replies[3].startswith("📋 Список блюд сохранён")
+    assert replies[4].startswith("📊 Ноябрь 2026")  # период — из кассы той же пачки
+    assert len(replies) == 5
+    assert not any("Пришлите «Отчет по кассе»" in r for r in replies)
 
 
 def test_incomes_block_is_explained(env: Env) -> None:

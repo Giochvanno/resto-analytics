@@ -6,12 +6,21 @@ from dataclasses import dataclass
 
 import pytest
 from aiogram import Bot, Dispatcher
-from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import AnswerCallbackQuery, EditMessageText, GetFile, SendDocument, SendMessage
 
 from resto_analytics.bot.answers import SEND_FILE, USE_BUTTONS
 from resto_analytics.bot.app import create_dispatcher
-from resto_analytics.bot.handlers import EXPIRED, NOT_EXCEL, OLD_XLS, STALE
+from resto_analytics.bot.handlers import (
+    DOWNLOAD_FAILED,
+    EXPIRED,
+    FAILED,
+    FAILED_BUTTON,
+    NOT_EXCEL,
+    OLD_XLS,
+    OUTDATED_BUTTON,
+    STALE,
+    TOO_BIG,
+)
 from resto_analytics.bot.store import InMemoryReportStore, StoredReport
 from resto_analytics.bot.views import HELP_TEXT, START_TEXT, Action, Nav
 from resto_analytics.config import MarginBase, SummaryConfig
@@ -159,6 +168,50 @@ def test_too_big_file_is_not_downloaded(env: BotEnv) -> None:
     assert not env.session.sent(GetFile)
 
 
+def test_telegram_limit_caps_the_setting(sample_xlsx: bytes) -> None:
+    """Больше 20 МБ Telegram боту не отдаст, даже если в настройках разрешено больше."""
+    session = FakeSession()
+    dp = create_dispatcher(
+        config=SummaryConfig(),
+        allowed_user_ids=frozenset({OWNER.id}),
+        max_upload_bytes=50 * 1024 * 1024,
+    )
+    run(feed(dp, make_bot(session), document_update("big", file_size=30 * 1024 * 1024)))
+    assert session.last_text() == TOO_BIG.format(limit=20)
+    assert not session.sent(GetFile)
+
+
+def test_network_hiccup_is_retried(env: BotEnv, sample_xlsx: bytes) -> None:
+    env.session.download_errors = [TimeoutError("медленная сеть")]
+    env.upload(sample_xlsx)
+    assert "<b>📊 Ноябрь 2026</b>" in env.session.last_text()
+    assert len(env.session.sent(GetFile)) == 2
+
+
+def test_download_failure_is_told(env: BotEnv, sample_xlsx: bytes) -> None:
+    env.session.download_errors = [TimeoutError("нет сети"), TimeoutError("всё ещё нет")]
+    env.upload(sample_xlsx)
+    assert env.session.last_text() == DOWNLOAD_FAILED
+    assert env.store.get(CHAT.id) is None
+
+
+def test_unexpected_failure_is_told(
+    env: BotEnv, sample_xlsx: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(data: bytes) -> None:
+        raise RuntimeError("непредвиденное")
+
+    monkeypatch.setattr("resto_analytics.bot.handlers.parse_report", boom)
+    env.upload(sample_xlsx)
+    assert env.session.last_text() == FAILED
+
+
+def test_unknown_button_is_answered(env: BotEnv) -> None:
+    """Кнопки прошлой версии бота не должны крутиться вечно."""
+    env.send(callback_update("old:format:1"))
+    assert env.alert().text == OUTDATED_BUTTON
+
+
 def test_broken_file(env: BotEnv) -> None:
     env.upload(b"not an excel file")
     text = env.session.last_text()
@@ -286,10 +339,15 @@ def test_pressing_same_button_twice_is_fine(uploaded: BotEnv) -> None:
     assert uploaded.alert().text is None
 
 
-def test_other_telegram_errors_are_not_swallowed(uploaded: BotEnv) -> None:
+def test_other_telegram_errors_are_logged_and_told(
+    uploaded: BotEnv, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Не «message is not modified» — не глотаем молча: в лог и человеку."""
     uploaded.session.edit_error = "Bad Request: message to edit not found"
-    with pytest.raises(TelegramBadRequest):
-        uploaded.press(Action.OVERVIEW)
+    uploaded.press(Action.OVERVIEW)
+    assert uploaded.alert().text == FAILED_BUTTON
+    assert uploaded.alert().show_alert is True
+    assert "message to edit not found" in caplog.text
 
 
 def test_full_sample_report_round_trip(env: BotEnv) -> None:
