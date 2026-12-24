@@ -77,13 +77,17 @@ class CheckedLine:
 
 def find_issues(lines: Iterable[CheckedLine], checks: ChecksConfig) -> tuple[DataIssue, ...]:
     skip = {s.casefold() for s in checks.skip_groups}
+    zero_ok = {s.casefold() for s in checks.zero_cost_ok}
     issues: list[DataIssue] = []
     for line in lines:
         if line.sales <= ZERO:
             continue
-        if {line.source_group.casefold(), line.source_category.casefold()} & skip:
+        names = {line.source_group.casefold(), line.source_category.casefold()}
+        if names & skip:
             continue
         kind = _classify(line, checks)
+        if kind is IssueKind.ZERO_COST and (names | {line.item.casefold()}) & zero_ok:
+            continue
         if kind is not None:
             issues.append(
                 DataIssue(

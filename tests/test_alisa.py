@@ -10,6 +10,7 @@ import io
 import pytest
 from openpyxl import Workbook
 
+from resto_analytics.config import ChecksConfig, SummaryConfig
 from resto_analytics.domain.menu import Menu, fold_name
 from resto_analytics.domain.models import ReportMeta, SalesReport
 from resto_analytics.parsing import ParseError
@@ -247,3 +248,17 @@ def test_menu_item_with_empty_category_or_warehouse() -> None:
     m = menu(make_alisa_menu_xlsx([AlisaMenuItem("Салат овощной", "", "")]))
     line = next(x for x in apply_menu(sales(), m).report.lines if x.item == "Салат овощной")
     assert (line.category, line.warehouse) == (NO_CATEGORY, NO_WAREHOUSE)
+
+
+def test_zero_cost_is_fine_where_the_owner_said_so() -> None:
+    joined = apply_menu(sales(), menu()).report
+    flagged = {i.item for i in build_group_summary(joined).issues}
+    assert "Кальян классический" not in flagged  # категория КАЛЬЯНЫ в zero_cost_ok по умолчанию
+    assert "Подарочный сертификат" in flagged
+
+    strict = SummaryConfig(checks=ChecksConfig(zero_cost_ok=()))
+    assert "Кальян классический" in {i.item for i in build_group_summary(joined, strict).issues}
+
+    by_item = SummaryConfig(checks=ChecksConfig(zero_cost_ok=("подарочный сертификат",)))
+    flagged = {i.item for i in build_group_summary(joined, by_item).issues}
+    assert flagged == {"Кальян классический"}

@@ -172,7 +172,7 @@ def test_overview_with_menu_shows_bar_and_kitchen(joined: SalesSummary) -> None:
     assert buttons(view.keyboard) == [
         "📋 Все группы",
         "🍸 Бар и кухня",
-        "⚠️ Проблемы (2)",
+        "⚠️ Проблемы (1)",  # кальяны без себестоимости — так задумано (zero_cost_ok)
         "📎 Excel",
     ]
     data = Nav.unpack(view.keyboard.inline_keyboard[0][1].callback_data)  # type: ignore[union-attr,arg-type]
