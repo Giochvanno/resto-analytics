@@ -249,7 +249,8 @@ def test_summary_without_menu_is_one_group() -> None:
     assert summary.points == ()
     assert needs_menu_summary(summary)
     zero_cost = {i.item for i in summary.issues}
-    assert {"Кальян классический", "Подарочный сертификат"} <= zero_cost
+    assert "Подарочный сертификат" in zero_cost
+    assert "Кальян классический" not in zero_cost  # по названию: так задумано
 
 
 def test_menu_item_with_empty_category_or_warehouse() -> None:
@@ -264,9 +265,29 @@ def test_zero_cost_is_fine_where_the_owner_said_so() -> None:
     assert "Кальян классический" not in flagged  # категория КАЛЬЯНЫ в zero_cost_ok по умолчанию
     assert "Подарочный сертификат" in flagged
 
-    strict = SummaryConfig(checks=ChecksConfig(zero_cost_ok=()))
+    strict = SummaryConfig(checks=ChecksConfig(zero_cost_ok=(), zero_cost_ok_in_name=()))
     assert "Кальян классический" in {i.item for i in build_group_summary(joined, strict).issues}
 
-    by_item = SummaryConfig(checks=ChecksConfig(zero_cost_ok=("подарочный сертификат",)))
+    by_item = SummaryConfig(
+        checks=ChecksConfig(zero_cost_ok=("подарочный сертификат",), zero_cost_ok_in_name=())
+    )
     flagged = {i.item for i in build_group_summary(joined, by_item).issues}
     assert flagged == {"Кальян классический"}
+
+
+def test_zero_cost_by_dish_name_without_menu() -> None:
+    """Без «Блюд» категорий нет — кальяны узнаём по названию, остальное по-прежнему ловим."""
+    report = sales(
+        make_alisa_sales_xlsx(
+            [
+                *ALISA_DISHES,
+                AlisaDish("Замена шиши", 3, 6_000, 0),
+                AlisaDish("Шиш-кебаб", 2, 4_000, 0),
+            ]
+        )
+    )
+    flagged = {i.item for i in build_group_summary(report).issues}
+    assert "Кальян классический" not in flagged
+    assert "Замена шиши" not in flagged
+    assert "Шиш-кебаб" in flagged  # «шиш» — не «шиши»: шашлык без себестоимости — ошибка
+    assert "Подарочный сертификат" in flagged

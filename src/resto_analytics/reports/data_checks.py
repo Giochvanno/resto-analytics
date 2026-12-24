@@ -75,9 +75,17 @@ class CheckedLine:
     row_number: int
 
 
+def _zero_cost_ok(
+    line: CheckedLine, names: set[str], exact: set[str], parts: tuple[str, ...]
+) -> bool:
+    item = line.item.casefold()
+    return bool((names | {item}) & exact) or any(part in item for part in parts)
+
+
 def find_issues(lines: Iterable[CheckedLine], checks: ChecksConfig) -> tuple[DataIssue, ...]:
     skip = {s.casefold() for s in checks.skip_groups}
     zero_ok = {s.casefold() for s in checks.zero_cost_ok}
+    zero_ok_parts = tuple(s.casefold() for s in checks.zero_cost_ok_in_name)
     issues: list[DataIssue] = []
     for line in lines:
         if line.sales <= ZERO:
@@ -86,7 +94,7 @@ def find_issues(lines: Iterable[CheckedLine], checks: ChecksConfig) -> tuple[Dat
         if names & skip:
             continue
         kind = _classify(line, checks)
-        if kind is IssueKind.ZERO_COST and (names | {line.item.casefold()}) & zero_ok:
+        if kind is IssueKind.ZERO_COST and _zero_cost_ok(line, names, zero_ok, zero_ok_parts):
             continue
         if kind is not None:
             issues.append(
