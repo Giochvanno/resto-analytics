@@ -11,6 +11,7 @@ from pydantic import BaseModel, PlainSerializer
 from resto_analytics.config import LastColumn, MarginBase, ServiceSource
 from resto_analytics.domain.models import ReportMeta
 from resto_analytics.export.excel import last_column_title, margin_base_label
+from resto_analytics.reports.cashbox import CashboxSummary
 from resto_analytics.reports.cashflow import AccountRow, ArticleRow, CashFlowSummary, CashIssueKind
 from resto_analytics.reports.data_checks import DataIssue, Reconciliation
 from resto_analytics.reports.group_summary import GroupRow, ItemRow, SalesSummary
@@ -343,4 +344,55 @@ class CashFlowOut(BaseModel):
                 )
                 for i in s.issues
             ],
+        )
+
+
+# ---------- касса NEON Alisa ----------
+
+
+class AmountOut(BaseModel):
+    name: str
+    amount: Money
+
+
+class CashboxOut(BaseModel):
+    meta: MetaOut
+    opening: Money | None
+    income: Money
+    expense: Money
+    closing: Money | None
+    balance_ok: bool | None
+    real_income: Money
+    real_expense: Money
+    """Без переводов между кассами и инкассации."""
+    transfers: Money
+    collection: Money
+    bills_paid: Money
+    sales: Money | None
+    service: Money | None
+    departments: list[AmountOut]
+    expenses: list[AmountOut]
+    articles_include_transfers: bool
+    issues: list[str]
+
+    @classmethod
+    def from_domain(cls, s: CashboxSummary) -> CashboxOut:
+        return cls(
+            meta=_meta_out(s.meta),
+            opening=s.opening,
+            income=s.income,
+            expense=s.expense,
+            closing=s.closing,
+            balance_ok=s.balance_ok,
+            real_income=s.real_income,
+            real_expense=s.real_expense,
+            transfers=s.transfers_out,
+            collection=s.collection,
+            bills_paid=s.bills_paid,
+            sales=s.sales,
+            service=s.service,
+            departments=[AmountOut(name=d.name, amount=d.amount) for d in s.departments],
+            expenses=[AmountOut(name=a.name, amount=a.amount) for a in s.expenses],
+            articles_include_transfers=s.articles_include_transfers,
+            issues=[i.kind.label for i in s.issues],
         )

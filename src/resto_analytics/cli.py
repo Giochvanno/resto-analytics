@@ -1,6 +1,6 @@
 """Командная строка.
 
-resto-analytics summary выгрузка.xlsx                 # таблица в терминале (продажи или ДДС)
+resto-analytics summary выгрузка.xlsx                 # таблица в терминале (продажи, ДДС, касса)
 resto-analytics summary выгрузка.xlsx -o сводка.xlsx  # + Excel
 resto-analytics summary выгрузка.xlsx --json          # JSON (как отдаёт API)
     resto-analytics summary выгрузка.xlsx --margin-base with_service  # доход с обслуживанием
@@ -32,9 +32,10 @@ from resto_analytics.export.excel import (
     margin_base_label,
 )
 from resto_analytics.parsing.errors import ParseError
+from resto_analytics.reports.cashbox import CashboxSummary
 from resto_analytics.reports.cashflow import CashFlowSummary
 from resto_analytics.reports.group_summary import GroupRow, SalesSummary
-from resto_analytics.service import analyze, read_menu, to_excel
+from resto_analytics.service import analyze, read_details, read_menu, to_excel
 from resto_analytics.settings import DEFAULT_CONFIG_PATH
 
 EXIT_OK = 0
@@ -69,6 +70,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--menu",
         type=Path,
         help="NEON Alisa: выгрузка «Блюда» — категории, бар и кухня для «Отчета по блюдам»",
+    )
+    s.add_argument(
+        "--expenses",
+        type=Path,
+        help="NEON Alisa: выгрузка блока «Расходы» — точные статьи для «Отчета по кассе»",
     )
     s.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, help="файл настроек TOML")
     s.add_argument(
@@ -229,6 +235,39 @@ def render_cashflow(summary: CashFlowSummary) -> str:
     return "\n".join(out)
 
 
+def render_cashbox(summary: CashboxSummary) -> str:
+    """Касса NEON Alisa: итог владельца, реальные приход и расход, статьи расходов."""
+    s = summary
+    out = [f"Отчет по кассе · {s.meta.period_label}".rstrip(" ·")]
+    if s.opening is not None and s.closing is not None:
+        out += [
+            f"Остаток на начало  {_fmt_money(s.opening):>16}",
+            f"Приход             {_fmt_money(s.income):>16}",
+            f"Расход             {_fmt_money(s.expense):>16}",
+            f"Остаток на конец   {_fmt_money(s.closing):>16}",
+            "Начало + приход − расход = конец: " + ("сходится" if s.balance_ok else "НЕ сходится"),
+        ]
+    out += [
+        f"Реально: пришло {_fmt_money(s.real_income)}, ушло {_fmt_money(s.real_expense)}, "
+        f"итог {_fmt_money(s.real_net)}",
+        f"Переводы между кассами {_fmt_money(s.transfers_out)}, "
+        f"инкассация {_fmt_money(s.collection)}",
+    ]
+    if s.service is not None and s.sales is not None:
+        out.append(
+            f"По счетам {_fmt_money(s.bills_paid)} = продажи {_fmt_money(s.sales)} + "
+            f"обслуживание {_fmt_money(s.service)} ({_fmt_ratio(s.service_pct, 1)}%)"
+        )
+    if s.expenses:
+        width = max(len(a.name) for a in s.expenses)
+        out += ["", "Расходы по статьям:"]
+        out += [f"  {a.name:<{width}}  {_fmt_money(a.amount):>14}" for a in s.expenses]
+        if s.articles_include_transfers:
+            out.append("  (включают переводы между кассами — точнее с --expenses)")
+    out += [f"⚠ {i.kind.label}: {_fmt_money(i.amount)}" for i in s.issues]
+    return "\n".join(out)
+
+
 def _summary(args: argparse.Namespace) -> int:
     if not args.input.exists():
         print(f"Файл не найден: {args.input}", file=sys.stderr)
@@ -236,7 +275,8 @@ def _summary(args: argparse.Namespace) -> int:
     try:
         config = _config_from_args(args)
         menu = read_menu(args.menu.read_bytes()) if args.menu else None
-        summary = analyze(args.input.read_bytes(), config, menu)
+        details = read_details(args.expenses.read_bytes()) if args.expenses else None
+        summary = analyze(args.input.read_bytes(), config, menu, details)
     except (ParseError, ConfigError) as exc:
         print(f"Ошибка: {exc}", file=sys.stderr)
         return EXIT_BAD_INPUT
@@ -245,6 +285,8 @@ def _summary(args: argparse.Namespace) -> int:
         print(_json(summary))
     elif isinstance(summary, CashFlowSummary):
         print(render_cashflow(summary))
+    elif isinstance(summary, CashboxSummary):
+        print(render_cashbox(summary))
     else:
         print(render_table(summary))
     if args.output:
@@ -253,9 +295,12 @@ def _summary(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _json(summary: SalesSummary | CashFlowSummary) -> str:
+def _json(summary: SalesSummary | CashFlowSummary | CashboxSummary) -> str:
     # схемы API нужны только здесь — не тянем pydantic-модели ответа в каждый запуск
-    from resto_analytics.web.schemas import CashFlowOut, SummaryOut  # noqa: PLC0415
+    from resto_analytics.web.schemas import CashboxOut, CashFlowOut, SummaryOut  # noqa: PLC0415
+
+    if isinstance(summary, CashboxSummary):
+        return CashboxOut.from_domain(summary).model_dump_json(indent=2)
 
     if isinstance(summary, CashFlowSummary):
         return CashFlowOut.from_domain(summary).model_dump_json(indent=2)

@@ -12,17 +12,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+from resto_analytics.domain.cashbox import CashboxDetails, CashboxReport
 from resto_analytics.domain.cashflow import CashFlowReport
 from resto_analytics.domain.menu import Menu
 from resto_analytics.domain.models import SalesReport
-from resto_analytics.parsing import alisa, iiko_cashflow, iiko_olap, iiko_sales
+from resto_analytics.parsing import alisa, alisa_cash, iiko_cashflow, iiko_olap, iiko_sales
 from resto_analytics.parsing.common import iter_sheets
 from resto_analytics.parsing.errors import ParseError
 
-AnyReport = SalesReport | CashFlowReport
-"""Отчёт, по которому строится сводка: продажи или движение денег."""
-AnyDocument = AnyReport | Menu
-"""Всё, что умеем читать: отчёты и справочник блюд NEON Alisa."""
+AnyReport = SalesReport | CashFlowReport | CashboxReport
+"""Отчёт, по которому строится сводка: продажи, движение денег iiko или касса NEON Alisa."""
+AnyDocument = AnyReport | Menu | CashboxDetails
+"""Всё, что умеем читать: отчёты и дополнения к ним (список блюд, расшифровка расходов)."""
 RowsParser = Callable[[Sequence[Sequence[object]], str], AnyDocument | None]
 
 
@@ -41,6 +42,14 @@ KNOWN_FORMATS: tuple[Format, ...] = (
     ),
     Format(alisa.SALES_FORMAT_ID, "NEON Alisa: «Отчет по блюдам»", alisa.parse_sales_rows),
     Format(alisa.MENU_FORMAT_ID, "NEON Alisa: «Блюда» (список блюд)", alisa.parse_menu_rows),
+    Format(
+        alisa_cash.REPORT_FORMAT_ID, "NEON Alisa: «Отчет по кассе»", alisa_cash.parse_report_rows
+    ),
+    Format(
+        alisa_cash.DETAILS_FORMAT_ID,
+        "NEON Alisa: «Расходы» или «Приходы» со страницы отчёта по кассе",
+        alisa_cash.parse_details_rows,
+    ),
     Format(iiko_olap.FORMAT_ID, "iiko: OLAP-отчёт по продажам по складам", iiko_olap.parse_rows),
     Format(iiko_sales.FORMAT_ID, "iiko: «Отчет о продажах»", iiko_sales.parse_rows),
 )
@@ -58,5 +67,5 @@ def parse_report(source: bytes | BinaryIO | Path) -> AnyDocument:
         f"Не узнал формат отчёта. Сейчас понимаю: {known}. "
         "Для продаж нужны столбцы «Категория» или «Группа», «Выручка» (или «Сумма со скидкой») "
         "и «Себестоимость»; для движения денег — «Статья ДДС 1-ого уровня» и «Приход/Расход»; "
-        "для NEON Alisa — «Отчет по блюдам» или «Блюда» в Excel."
+        "для NEON Alisa — «Отчет по блюдам», «Блюда» или «Отчет по кассе» в Excel."
     )

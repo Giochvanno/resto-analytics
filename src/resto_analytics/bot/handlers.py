@@ -15,6 +15,13 @@ from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
 from resto_analytics.bot.answers import SEND_FILE, QuestionAnswerer
 from resto_analytics.bot.cash_views import CashAction, CashNav, cash_overview_view, cash_view_for
+from resto_analytics.bot.cashbox_views import (
+    BoxAction,
+    BoxNav,
+    cashbox_overview_view,
+    cashbox_view_for,
+    details_saved_text,
+)
 from resto_analytics.bot.store import ReportStore, StoredReport
 from resto_analytics.bot.views import (
     HELP_TEXT,
@@ -31,11 +38,13 @@ from resto_analytics.bot.views import (
     points_view,
 )
 from resto_analytics.config import MarginBase, SummaryConfig
-from resto_analytics.domain.cashflow import CashFlowReport
+from resto_analytics.domain.cashbox import CashboxDetails, CashboxReport
+from resto_analytics.domain.cashflow import CashFlowReport, Direction
 from resto_analytics.domain.menu import Menu
 from resto_analytics.domain.models import SalesReport
 from resto_analytics.parsing.errors import ParseError
 from resto_analytics.parsing.registry import parse_report
+from resto_analytics.reports.cashbox import CashboxSummary, build_cashbox_summary, usable_details
 from resto_analytics.reports.cashflow import CashFlowSummary, build_cashflow_summary
 from resto_analytics.reports.group_summary import SalesSummary, build_group_summary
 from resto_analytics.reports.menu_join import apply_menu, needs_menu
@@ -62,6 +71,7 @@ def build_router() -> Router:
     router.message.register(on_other)
     router.callback_query.register(on_nav, Nav.filter())
     router.callback_query.register(on_cash, CashNav.filter())
+    router.callback_query.register(on_box, BoxNav.filter())
     return router
 
 
@@ -107,14 +117,27 @@ async def on_document(
     if isinstance(report, Menu):
         await _on_menu(message, store, config, report, previous)
         return
-    if isinstance(report, SalesReport) and needs_menu(report):
-        menu = store.get_menu(message.chat.id)
-        if menu is not None:
-            report = apply_menu(report, menu).report
+    if isinstance(report, CashboxDetails):
+        await _on_details(message, store, config, report, previous)
+        return
+    if isinstance(report, SalesReport):
+        report = _prepare_sales(report, store, message.chat.id)
     base = previous.margin_base if previous else config.margin_base
     stored = store.save(message.chat.id, report, name, base)
     elapsed = (time.perf_counter() - started) * 1000
-    if isinstance(report, CashFlowReport):
+    if isinstance(report, CashboxReport):
+        box = build_cashbox_summary(report, config, store.get_details(message.chat.id))
+        _remember_period(store, message.chat.id, box)
+        logger.info(
+            "bot cashbox: chat=%s expenses=%d issues=%d %.0f ms",
+            message.chat.id,
+            len(box.expenses),
+            len(box.issues),
+            elapsed,
+        )
+        matches = _dish_report_matches(previous, box)
+        view = cashbox_overview_view(box, stored.report_id, dish_report_matches=matches)
+    elif isinstance(report, CashFlowReport):
         cash = build_cashflow_summary(report, config)
         logger.info(
             "bot cash flow: chat=%s accounts=%d moved=%d issues=%d %.0f ms",
@@ -137,6 +160,81 @@ async def on_document(
         )
         view = overview_view(summary, stored.report_id)
     await message.answer(view.text, reply_markup=view.keyboard)
+
+
+def _prepare_sales(report: SalesReport, store: ReportStore, chat_id: int) -> SalesReport:
+    """Отчёт по блюдам Алисы: категории — из списка блюд, период — из отчёта по кассе."""
+    if needs_menu(report):
+        menu = store.get_menu(chat_id)
+        if menu is not None:
+            report = apply_menu(report, menu).report
+    if report.meta.date_from is None and report.file_totals is not None:
+        period = store.period_for(chat_id, report.file_totals.revenue)
+        if period is not None:
+            meta = replace(report.meta, date_from=period[0], date_to=period[1])
+            report = replace(report, meta=meta)
+    return report
+
+
+def _remember_period(store: ReportStore, chat_id: int, box: CashboxSummary) -> None:
+    meta = box.meta
+    if box.sales is not None and meta.date_from is not None and meta.date_to is not None:
+        store.remember_period(chat_id, box.sales, (meta.date_from, meta.date_to))
+
+
+def _dish_report_matches(previous: StoredReport | None, box: CashboxSummary) -> bool:
+    """Перед кассой прислали «Отчет по блюдам» с той же суммой продаж — это один период."""
+    if previous is None or not isinstance(previous.report, SalesReport) or box.sales is None:
+        return False
+    totals = previous.report.file_totals
+    return totals is not None and abs(totals.revenue - box.sales) <= 1
+
+
+async def _on_details(
+    message: Message,
+    store: ReportStore,
+    config: SummaryConfig,
+    details: CashboxDetails,
+    previous: StoredReport | None,
+) -> None:
+    """«Расходы» Алисы: запоминаем; если уже есть касса того же периода — пересчитываем её."""
+    if details.direction is Direction.IN:
+        await message.answer(details_saved_text(details, applied=False))
+        return
+    store.save_details(message.chat.id, details)
+    if (
+        previous is None
+        or not isinstance(previous.report, CashboxReport)
+        or not usable_details(previous.report, details)
+    ):
+        await message.answer(details_saved_text(details, applied=False))
+        return
+    await message.answer(details_saved_text(details, applied=True))
+    stored = store.save(message.chat.id, previous.report, previous.filename, previous.margin_base)
+    box = build_cashbox_summary(previous.report, config, details)
+    view = cashbox_overview_view(box, stored.report_id)
+    await message.answer(view.text, reply_markup=view.keyboard)
+
+
+async def on_box(
+    callback: CallbackQuery,
+    callback_data: BoxNav,
+    store: ReportStore,
+    config: SummaryConfig,
+) -> None:
+    message = callback.message
+    if not isinstance(message, Message):
+        await callback.answer(EXPIRED, show_alert=True)
+        return
+    stored = await _current(callback, message, store, callback_data.report_id)
+    if stored is None or not isinstance(stored.report, CashboxReport):
+        return
+    box = build_cashbox_summary(stored.report, config, store.get_details(message.chat.id))
+    if callback_data.action is BoxAction.EXCEL:
+        await _send_excel(callback, message, box)
+        return
+    await _show(message, cashbox_view_for(callback_data.action, box, stored.report_id))
+    await callback.answer()
 
 
 async def _on_menu(
@@ -241,7 +339,9 @@ async def _current(
 
 
 async def _send_excel(
-    callback: CallbackQuery, message: Message, summary: SalesSummary | CashFlowSummary
+    callback: CallbackQuery,
+    message: Message,
+    summary: SalesSummary | CashFlowSummary | CashboxSummary,
 ) -> None:
     result = await asyncio.to_thread(to_excel, summary)
     await message.answer_document(BufferedInputFile(result.content, filename=result.filename))

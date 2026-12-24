@@ -10,13 +10,17 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
 from itertools import count
-from typing import Protocol
+from typing import Protocol, TypeVar
 
 from resto_analytics.config import MarginBase
+from resto_analytics.domain.cashbox import CashboxDetails
 from resto_analytics.domain.menu import Menu
 from resto_analytics.parsing.registry import AnyReport
 
+_V = TypeVar("_V")
 DEFAULT_MAX_CHATS = 100
 
 
@@ -49,6 +53,19 @@ class ReportStore(Protocol):
 
     def save_menu(self, chat_id: int, menu: Menu) -> None: ...
 
+    def get_details(self, chat_id: int) -> CashboxDetails | None:
+        """Последняя выгрузка «Расходы» NEON Alisa в этом чате."""
+        ...
+
+    def save_details(self, chat_id: int, details: CashboxDetails) -> None: ...
+
+    def remember_period(self, chat_id: int, sales: Decimal, period: tuple[date, date]) -> None:
+        """Период отчёта по кассе и его продажи по отделам: по ним «Отчет по блюдам»
+        (в нём дат нет) узнаёт свой период."""
+        ...
+
+    def period_for(self, chat_id: int, sales: Decimal) -> tuple[date, date] | None: ...
+
 
 class InMemoryReportStore:
     """Последний отчёт на чат; самые давние чаты вытесняются после max_chats."""
@@ -58,6 +75,8 @@ class InMemoryReportStore:
             raise ValueError("max_chats должен быть больше нуля")
         self._items: OrderedDict[int, StoredReport] = OrderedDict()
         self._menus: OrderedDict[int, Menu] = OrderedDict()
+        self._details: OrderedDict[int, CashboxDetails] = OrderedDict()
+        self._periods: OrderedDict[int, dict[Decimal, tuple[date, date]]] = OrderedDict()
         self._max = max_chats
         self._ids = count(1)
 
@@ -90,5 +109,35 @@ class InMemoryReportStore:
         while len(self._menus) > self._max:
             self._menus.popitem(last=False)
 
+    def get_details(self, chat_id: int) -> CashboxDetails | None:
+        return self._details.get(chat_id)
+
+    def save_details(self, chat_id: int, details: CashboxDetails) -> None:
+        _put_limited(self._details, chat_id, details, self._max)
+
+    def remember_period(self, chat_id: int, sales: Decimal, period: tuple[date, date]) -> None:
+        known = dict(self._periods.get(chat_id, {}))
+        known[sales] = period
+        while len(known) > MAX_PERIODS:
+            known.pop(next(iter(known)))
+        _put_limited(self._periods, chat_id, known, self._max)
+
+    def period_for(self, chat_id: int, sales: Decimal) -> tuple[date, date] | None:
+        for known, period in self._periods.get(chat_id, {}).items():
+            if abs(known - sales) <= 1:
+                return period
+        return None
+
     def __len__(self) -> int:
         return len(self._items)
+
+
+MAX_PERIODS = 12
+"""Сколько периодов кассы помнить на чат."""
+
+
+def _put_limited(items: OrderedDict[int, _V], key: int, value: _V, limit: int) -> None:
+    items[key] = value
+    items.move_to_end(key)
+    while len(items) > limit:
+        items.popitem(last=False)

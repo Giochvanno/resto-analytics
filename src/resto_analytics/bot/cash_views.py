@@ -51,7 +51,7 @@ def _signed(value: Decimal) -> str:
     return f"+{fmt.money(value)}" if value > ZERO else fmt.money(value)
 
 
-def _balance_block(opening: Decimal, income: Decimal, expense: Decimal, closing: Decimal) -> str:
+def balance_block(opening: Decimal, income: Decimal, expense: Decimal, closing: Decimal) -> str:
     rows = [
         ("Остаток на начало", fmt.money(opening)),
         ("Приход", f"+{fmt.money(income)}" if income else "0"),
@@ -85,7 +85,7 @@ def cash_overview_view(summary: CashFlowSummary, report_id: int) -> View:
         lines.append(f"✓ по всем {len(summary.accounts)} счетам: начало + приход − расход = конец")
     else:
         lines.append(f"⚠️ не сходится по {summary.mismatched_accounts} счетам — см. «Проверки»")
-    lines += ["", _balance_block(t.opening, t.income, t.expense, t.closing)]
+    lines += ["", balance_block(t.opening, t.income, t.expense, t.closing)]
 
     real_net = summary.real_income - summary.real_expense
     lines += [
@@ -174,7 +174,7 @@ def account_view(summary: CashFlowSummary, report_id: int, index: int) -> View:
     if not 0 <= index < len(summary.accounts):
         return accounts_view(summary, report_id)
     a = summary.accounts[index]
-    lines = [f"<b>{escape(a.name)}</b>", _balance_block(a.opening, a.income, a.expense, a.closing)]
+    lines = [f"<b>{escape(a.name)}</b>", balance_block(a.opening, a.income, a.expense, a.closing)]
     lines.append(_account_check(a))
     articles = summary.account_articles.get(a.name, ())
     if articles:

@@ -10,8 +10,10 @@ from pathlib import Path
 
 import pytest
 
+from resto_analytics.domain.cashbox import CashboxDetails
 from resto_analytics.domain.menu import Menu
 from resto_analytics.parsing import parse_report
+from resto_analytics.reports.cashbox import CashboxSummary
 from resto_analytics.reports.cashflow import CashFlowSummary, CashIssueKind
 from resto_analytics.service import analyze, to_excel
 
@@ -34,7 +36,13 @@ def test_real_export_reconciles_with_its_own_total(real_bytes: bytes) -> None:
     if isinstance(document, Menu):  # список блюд NEON Alisa — справочник, сверять нечего
         assert document.items
         return
+    if isinstance(document, CashboxDetails):  # блок «Расходы»: сумма статей = итог блока
+        assert sum(a.amount for a in document.articles) == document.total
+        return
     summary = analyze(real_bytes)
+    if isinstance(summary, CashboxSummary):  # касса NEON Alisa: формула владельца
+        assert summary.balance_ok is not False
+        return
     if isinstance(summary, CashFlowSummary):
         # формула владельца по каждому счёту + итоги статей и остатков совпадают с файлом
         assert summary.balances_ok
@@ -51,6 +59,6 @@ def test_real_export_reconciles_with_its_own_total(real_bytes: bytes) -> None:
 
 
 def test_real_export_builds_excel(real_bytes: bytes) -> None:
-    if isinstance(parse_report(real_bytes), Menu):
+    if isinstance(parse_report(real_bytes), Menu | CashboxDetails):
         return
     assert to_excel(analyze(real_bytes)).content[:2] == b"PK"
