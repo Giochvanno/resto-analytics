@@ -89,8 +89,10 @@ def test_point_view_out_of_range(olap: SalesSummary) -> None:
 
 
 def test_long_category_list_is_truncated() -> None:
-    data = {f"Категория {n:02d}": {"Центр бар": (n * 100, n * 50), "Центр кухня": (100, 50)}
-            for n in range(1, 21)}  # fmt: skip
+    data = {
+        f"Категория {n:02d}": {"Центр бар": (n * 100, n * 50), "Абайская Кухня": (100, 50)}
+        for n in range(1, 21)
+    }  # fmt: skip — две точки: у одной точки свой экран
     summary = build_group_summary(parse_report(make_olap_xlsx(data)))
     text = point_view(summary, 1, 0).text
     assert "и ещё 5 — в Excel" in text

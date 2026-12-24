@@ -11,6 +11,7 @@ from resto_analytics.bot.app import BotConfigError, check_settings, create_bot, 
 from resto_analytics.bot.queue import ChatQueue
 from resto_analytics.bot.store import InMemoryReportStore
 from resto_analytics.bot.views import (
+    MAX_GROUPS_ON_SCREEN,
     MAX_ISSUES_PER_KIND,
     MAX_ITEMS_IN_GROUP,
     group_view,
@@ -70,6 +71,7 @@ def test_coef_and_pct() -> None:
         (date(2028, 2, 1), date(2028, 2, 29), "Февраль 2028"),  # високосный
         (date(2026, 11, 1), date(2026, 11, 15), "01.11.2026 – 15.11.2026"),
         (date(2026, 10, 1), date(2026, 11, 30), "01.10.2026 – 30.11.2026"),
+        (date(2026, 12, 24), date(2026, 12, 24), "24.12.2026"),  # ежедневный отчёт
         (None, None, "Отчет"),
     ],
 )
@@ -165,7 +167,7 @@ def test_messages_fit_telegram_limit() -> None:
 def test_sample_overview_lines(sample_report: SalesReport) -> None:
     text = overview_view(build_group_summary(sample_report), 7).text
     assert "Самса 35 тыс · Бар 21 тыс · Плов 17 тыс" in text  # 20 500 → «21 тыс»
-    assert "Выгоднее всего: Супы >100 · Плов 2,24" in text
+    assert "Выгоднее всего: Супы &gt;100 · Плов 2,24" in text
     assert "Слабее всего: Самса 1,45 · Бар 2,03" in text
     assert "• нет себестоимости: Гуйру Лагман" in text
     assert "• почти без наценки: Куырдак 1,12" in text
@@ -242,3 +244,15 @@ def test_chat_queue_keeps_order_and_forgets_idle_chats() -> None:
     asyncio.run(main())
     assert done == [1, 2, 3]  # кто раньше встал в очередь, тот раньше и закончил
     assert len(queue) == 0
+
+
+def test_many_groups_fit_one_message() -> None:
+    """У Telegram лимит: 4096 символов и 100 кнопок. 70 групп — показываем 60, остальное в Excel."""
+    lines = [
+        Line(f"Группа {n:02d}", f"Кат {n:02d}", f"Блюдо {n}", 1, 1000 + n, 400) for n in range(70)
+    ]
+    view = groups_view(summary_of(lines), 1)
+    group_buttons = [b for row in view.keyboard.inline_keyboard for b in row][:-1]  # type: ignore[union-attr]
+    assert len(group_buttons) == MAX_GROUPS_ON_SCREEN
+    assert "…и ещё 10 — в Excel" in view.text
+    assert len(view.text) < 4096

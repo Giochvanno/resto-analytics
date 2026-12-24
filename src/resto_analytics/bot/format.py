@@ -57,7 +57,7 @@ def pct(value: Decimal | None) -> str:
 
 
 def period_title(date_from: date | None, date_to: date | None, fallback: str) -> str:
-    """Полный календарный месяц → «Ноябрь 2026», иначе «01.11.2026 – 15.11.2026»."""
+    """Полный месяц → «Ноябрь 2026», один день → «24.12.2026», иначе «01.11.2026 – 15.11.2026»."""
     if date_from is None or date_to is None:
         return fallback
     whole_month = (
@@ -67,6 +67,8 @@ def period_title(date_from: date | None, date_to: date | None, fallback: str) ->
     )
     if whole_month:
         return f"{MONTHS[date_from.month - 1]} {date_from.year}"
+    if date_from == date_to:
+        return f"{date_from:%d.%m.%Y}"
     return f"{date_from:%d.%m.%Y} – {date_to:%d.%m.%Y}"
 
 

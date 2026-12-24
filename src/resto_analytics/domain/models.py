@@ -69,9 +69,21 @@ class ReportMeta:
 
     @property
     def period_label(self) -> str:
-        if self.date_from and self.date_to:
-            return f"{self.date_from:%d.%m.%Y} – {self.date_to:%d.%m.%Y}"
-        return ""
+        """«01.11.2026 – 30.11.2026»; один день — «24.12.2026»; без дат — пусто."""
+        if not (self.date_from and self.date_to):
+            return ""
+        if self.date_from == self.date_to:
+            return f"{self.date_from:%d.%m.%Y}"
+        return f"{self.date_from:%d.%m.%Y} – {self.date_to:%d.%m.%Y}"
+
+    @property
+    def period_for_filename(self) -> str:
+        """«_01.11.26-30.11.26»; один день — «_24.12.26»; без дат — пусто."""
+        if not (self.date_from and self.date_to):
+            return ""
+        if self.date_from == self.date_to:
+            return f"_{self.date_from:%d.%m.%y}"
+        return f"_{self.date_from:%d.%m.%y}-{self.date_to:%d.%m.%y}"
 
 
 @dataclass(frozen=True, slots=True)

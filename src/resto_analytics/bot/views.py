@@ -26,6 +26,8 @@ from resto_analytics.reports.menu_join import short_warehouse
 from resto_analytics.reports.points import PointPart
 
 MAX_ITEMS_IN_GROUP = 20
+MAX_GROUPS_ON_SCREEN = 60
+"""Больше — не влезет: в сообщении до 4096 символов и до 100 кнопок."""
 MAX_ISSUES_PER_KIND = 8
 MAX_CATEGORIES_IN_POINT = 15
 MAX_AMBIGUOUS = 5
@@ -179,7 +181,7 @@ def _base_short(base: MarginBase) -> str:
 
 
 def _margins(groups: tuple[GroupFact, ...]) -> str:
-    return " · ".join(f"{escape(g.name)} {fmt.coef_cell(g.coefficient)}" for g in groups)
+    return " · ".join(f"{escape(g.name)} {escape(fmt.coef_cell(g.coefficient))}" for g in groups)
 
 
 def _issue_line(issue: IssueFact) -> str:
@@ -230,11 +232,16 @@ def _overview_keyboard(ov: MonthOverview, report_id: int) -> InlineKeyboardMarku
 def groups_view(summary: SalesSummary, report_id: int) -> View:
     title = fmt.period_title(summary.meta.date_from, summary.meta.date_to, summary.meta.title)
     rows = [f"{'Группа':<9} {'Продажи':>9} {'Коэф':>5} {'Доля':>6}"]
-    for g in sorted(summary.groups, key=lambda g: -g.sales):
+    order = sorted(range(len(summary.groups)), key=lambda i: -summary.groups[i].sales)
+    shown = order[:MAX_GROUPS_ON_SCREEN]
+    for g in (summary.groups[i] for i in shown):
         rows.append(
             f"{fmt.clip(g.name, 9):<9} {fmt.money(g.sales, 2):>9} "
             f"{fmt.coef_cell(g.coefficient):>5} {fmt.pct(g.share):>6}"
         )
+    hidden = len(order) - len(shown)
+    if hidden:
+        rows.append(f"…и ещё {hidden} — в Excel")
     t = summary.total
     rows.append(
         f"{'Итого':<9} {fmt.money(t.sales, 2):>9} {fmt.coef_cell(t.coefficient):>5} {'100%':>6}"
@@ -247,8 +254,7 @@ def groups_view(summary: SalesSummary, report_id: int) -> View:
         ]
     )
     kb = InlineKeyboardBuilder()
-    order = sorted(range(len(summary.groups)), key=lambda i: -summary.groups[i].sales)
-    for index in order:
+    for index in shown:
         kb.button(
             text=summary.groups[index].name,
             callback_data=Nav(action=Action.GROUP, report_id=report_id, index=index),
@@ -344,10 +350,11 @@ def point_view(summary: SalesSummary, report_id: int, index: int) -> View:
     if not 0 <= index < len(summary.points):
         return points_view(summary, report_id)
     p = summary.points[index]
-    single = len(summary.points) == 1
-    share = "" if single else f" · {fmt.pct(p.share)} сети"
+    if len(summary.points) == 1:
+        return _departments_view(summary, report_id)
     lines = [
-        f"<b>{escape(p.name)}</b> · {fmt.money(p.sales)} · коэф. {fmt.coef(p.coefficient)}{share}"
+        f"<b>{escape(p.name)}</b> · {fmt.money(p.sales)} · коэф. {fmt.coef(p.coefficient)}"
+        f" · {fmt.pct(p.share)} сети"
     ]
     lines += ["<b>По складам</b>", _parts_table("Склад", p.warehouses)]
     lines += [
@@ -359,10 +366,22 @@ def point_view(summary: SalesSummary, report_id: int, index: int) -> View:
         lines.append(f"и ещё {rest} — в Excel, лист «Категории × точки»")
 
     kb = InlineKeyboardBuilder()
-    if not single:
-        kb.button(text="« Все точки", callback_data=Nav(action=Action.POINTS, report_id=report_id))
+    kb.button(text="« Все точки", callback_data=Nav(action=Action.POINTS, report_id=report_id))
     _back(kb, report_id, text="« К обзору")
     kb.adjust(2)
+    return View("\n".join(lines), kb.as_markup())
+
+
+def _departments_view(summary: SalesSummary, report_id: int) -> View:
+    """Одно заведение (NEON Alisa): бар и кухня. Категории уже есть на экране «Все группы»."""
+    p = summary.points[0]
+    lines = [
+        f"<b>Бар и кухня</b> · {fmt.money(p.sales)} · коэф. {fmt.coef(p.coefficient)}",
+        _parts_table("Склад", p.warehouses),
+        "Категории по бару и кухне — в Excel, лист «Бар и кухня».",
+    ]
+    kb = InlineKeyboardBuilder()
+    _back(kb, report_id, text="« К обзору")
     return View("\n".join(lines), kb.as_markup())
 
 

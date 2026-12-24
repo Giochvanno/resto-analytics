@@ -58,10 +58,7 @@ ISSUE_HEADS = ("Что проверить", "Счёт / статья", "Сумм
 
 
 def cashflow_filename(summary: CashFlowSummary) -> str:
-    meta = summary.meta
-    if meta.date_from and meta.date_to:
-        return f"Движение_денег_{meta.date_from:%d.%m.%y}-{meta.date_to:%d.%m.%y}.xlsx"
-    return "Движение_денег.xlsx"
+    return f"Движение_денег{summary.meta.period_for_filename}.xlsx"
 
 
 def write_cashflow_xlsx(summary: CashFlowSummary, options: ExcelOptions | None = None) -> bytes:

@@ -191,8 +191,10 @@ def test_overview_with_menu_shows_bar_and_kitchen(joined: SalesSummary) -> None:
 def test_single_point_screen(joined: SalesSummary) -> None:
     view = point_view(joined, 3, 0)
     text = plain(view.text)
-    assert text.startswith("Ресторан · 346 тыс · коэф. 3,78\n")
+    assert text.startswith("Бар и кухня · 346 тыс · коэф. 3,78\n")
     assert "сети" not in text
+    assert "По категориям" not in text  # категории — на экране «Все группы»
+    assert text.endswith("Категории по бару и кухне — в Excel, лист «Бар и кухня».")
     assert "Бар              248 тыс  4,43" in text
     assert buttons(view.keyboard) == ["« К обзору"]
 
@@ -304,7 +306,7 @@ def test_menu_first_then_reports(bot_env: AlisaBot) -> None:
     assert "ПИВО 150 тыс" in overview
     bot_env.press(Nav(action=Action.POINT, report_id=bot_env.report_id, index=0).pack())
     edited = plain(bot_env.session.sent(EditMessageText)[-1].text)
-    assert edited.startswith("Ресторан · 346 тыс")
+    assert edited.startswith("Бар и кухня · 346 тыс")
     bot_env.upload(SALES)  # меню запомнено и для следующих отчётов
     assert "ПИВО 150 тыс" in bot_env.replies()[-1]
 

@@ -344,6 +344,25 @@ def test_excel() -> None:
     assert to_excel(s).filename == "Касса_01.11.26-30.11.26.xlsx"
 
 
+def test_one_day_is_one_date() -> None:
+    """Ежедневный отчёт: «24.12.2026», а не «24.12.2026 – 24.12.2026»."""
+    day = "Отчет по кассе от: 24 декабря 2026 до: 24 декабря 2026"
+    s = analyze(make_alisa_cashbox_xlsx(title=day))
+    assert isinstance(s, CashboxSummary)
+    assert s.meta.period_label == "24.12.2026"
+    assert cashbox_filename(s) == "Касса_24.12.26.xlsx"
+    assert plain(cashbox_overview_view(s, 1).text).startswith("💰 Касса · 24.12.2026\n")
+
+
+def test_many_articles_fit_one_message() -> None:
+    articles = [(f"Поставщик {n:02d}", 1000 + n) for n in range(70)]
+    s = analyze(make_alisa_cashbox_xlsx(expenses=articles))
+    assert isinstance(s, CashboxSummary)
+    text = plain(expenses_view(s, 1).text)
+    assert "и ещё 10 статей — в Excel, лист «Расходы»" in text
+    assert len(text) < 4096
+
+
 def test_excel_without_details_or_period() -> None:
     s = analyze(make_alisa_cashbox_xlsx(title="Отчет по кассе", opening=None, closing=None))
     assert isinstance(s, CashboxSummary)

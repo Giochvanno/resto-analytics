@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import io
 from dataclasses import dataclass
-from datetime import date
 from decimal import Decimal
 
 from openpyxl import Workbook
@@ -73,14 +72,7 @@ def last_column_title(summary: SalesSummary) -> str:
 
 
 def summary_filename(summary: SalesSummary) -> str:
-    meta = summary.meta
-    if meta.date_from and meta.date_to:
-        return f"Сводка_продаж_{_d(meta.date_from)}-{_d(meta.date_to)}.xlsx"
-    return "Сводка_продаж.xlsx"
-
-
-def _d(value: date) -> str:
-    return f"{value:%d.%m.%y}"
+    return f"Сводка_продаж{summary.meta.period_for_filename}.xlsx"
 
 
 def _set(ws: Worksheet, ref: str, value: object, fmt: str | None = None) -> None:

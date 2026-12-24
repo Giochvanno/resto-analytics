@@ -13,7 +13,7 @@ from openpyxl import Workbook
 from resto_analytics.config import ChecksConfig, SummaryConfig
 from resto_analytics.domain.menu import Menu, fold_name
 from resto_analytics.domain.models import ReportMeta, SalesReport
-from resto_analytics.parsing import ParseError
+from resto_analytics.parsing import ParseError, parse_report
 from resto_analytics.parsing.alisa import (
     MENU_FORMAT_ID,
     NO_CATEGORY,
@@ -124,14 +124,22 @@ def test_text_in_money_column_names_the_cell() -> None:
             [None, "№", "Наименование", "Кол-во", "Отпускные", "Закупочные"],
             [None, None, None, None, "Цена", "Цена"],
         ],
-        [  # шапка есть, строк нет
-            [None, "№", "Наименование", "Кол-во", "Отпускные", None, "Закупочные", None],
-            [None, None, None, None, "Цена", "Сумма", "Цена", "Сумма"],
-        ],
     ],
 )
 def test_sales_parser_refuses_other_tables(rows: list[list[object]]) -> None:
     assert parse_sales_rows(rows) is None
+
+
+def test_empty_dish_report_says_so() -> None:
+    """День без продаж: это «Отчет по блюдам», только пустой — а не «не узнал файл»."""
+    header = [
+        [None, "№", "Наименование", "Кол-во", "Отпускные", None, "Закупочные", None],
+        [None, None, None, None, "Цена", "Сумма", "Цена", "Сумма"],
+    ]
+    with pytest.raises(ParseError, match="нет ни одной продажи"):
+        parse_sales_rows(header)
+    with pytest.raises(ParseError, match="нет ни одной продажи"):
+        parse_report(make_alisa_sales_xlsx((AlisaDish("Чай", 0, 0, 0),)))
 
 
 # ---------- «Блюда» ----------

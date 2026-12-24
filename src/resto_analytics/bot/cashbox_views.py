@@ -23,6 +23,8 @@ from resto_analytics.domain.money import ZERO
 from resto_analytics.reports.cashbox import CashboxSummary
 
 TOP_EXPENSES = 3
+MAX_ARTICLES_ON_SCREEN = 60
+"""Больше статей в сообщение Telegram (до 4096 символов) не влезет — остальное в Excel."""
 
 DETAILS_HINT = (
     "Статьи включают переводы между кассами ({moved}). Для точных статей пришлите выгрузку "
@@ -139,12 +141,14 @@ def expenses_view(summary: CashboxSummary, report_id: int) -> View:
     shares = not s.articles_include_transfers
     head = f"{'Статья':<16} {'Сумма':>9}" + (f" {'Доля':>6}" if shares else "")
     rows = [head]
-    for article in s.expenses:
+    for article in s.expenses[:MAX_ARTICLES_ON_SCREEN]:
         row = f"{fmt.clip(article.name, 16):<16} {fmt.money(article.amount):>9}"
         if shares:
             row += f" {fmt.pct(s.share(article.amount)):>6}"
         rows.append(row)
     lines.append(f"<pre>{escape(chr(10).join(rows))}</pre>")
+    if (hidden := len(s.expenses) - MAX_ARTICLES_ON_SCREEN) > 0:
+        lines.append(f"и ещё {fmt.plural(hidden, ARTICLE_FORMS)} — в Excel, лист «Расходы»")
     if s.collection:
         lines.append(f"<i>Инкассация {fmt.money(s.collection)} — вывезли на счёт, не расход.</i>")
     if s.articles_include_transfers:

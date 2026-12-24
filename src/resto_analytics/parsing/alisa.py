@@ -33,6 +33,7 @@ from resto_analytics.parsing.errors import ParseError
 SALES_FORMAT_ID = "alisa_courses_report"
 MENU_FORMAT_ID = "alisa_menu"
 NO_CATEGORY = "Без категории"
+EMPTY_SALES = "В «Отчете по блюдам» нет ни одной продажи — проверьте период отчёта в NEON Alisa."
 _EXPORTED_AT = re.compile(r"\s*\d{4}-\d{2}-\d{2}[\d: ]*$")
 """Алиса дописывает к заголовку «Блюда» время выгрузки — это не период."""
 
@@ -140,8 +141,8 @@ def parse_sales_rows(rows: Sequence[Sequence[object]], sheet_name: str = "") -> 
                 row_number=row_number,
             )
         )
-    if not lines:
-        return None
+    if not lines:  # шапка «Отчета по блюдам» на месте — значит, он, только пустой
+        raise ParseError(EMPTY_SALES)
     meta = ReportMeta(
         title=_title_above(rows, layout.header_row) or "Отчет по блюдам",
         sheet_name=sheet_name,

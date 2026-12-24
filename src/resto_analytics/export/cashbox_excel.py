@@ -34,10 +34,7 @@ OK_MARK = "✓"
 
 
 def cashbox_filename(summary: CashboxSummary) -> str:
-    meta = summary.meta
-    if meta.date_from and meta.date_to:
-        return f"Касса_{meta.date_from:%d.%m.%y}-{meta.date_to:%d.%m.%y}.xlsx"
-    return "Касса.xlsx"
+    return f"Касса{summary.meta.period_for_filename}.xlsx"
 
 
 def write_cashbox_xlsx(summary: CashboxSummary) -> bytes:
