@@ -13,6 +13,7 @@ import zipfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from itertools import zip_longest
 
 from openpyxl import Workbook
 from openpyxl.styles import Font
@@ -558,3 +559,133 @@ def make_alisa_menu_xlsx(
     buf = io.BytesIO()
     wb.save(buf)
     return break_styles(buf.getvalue()) if broken else buf.getvalue()
+
+
+# ---------- NEON Alisa: касса ----------
+
+CASH_PERIOD_TITLE = "Отчет по кассе от: 01 ноября 2026 до: 30 ноября 2026"
+
+# Посчитано вручную:
+#   на начало 200 000 + приход 500 000 − расход 370 000 = на конец 330 000
+#   переводы между кассами 100 000 (в приходе и в расходе), инкассация 80 000
+#   реально: пришло 400 000, ушло 190 000, итог +210 000
+#   по счетам 380 050 = продажи 345 500 + обслуживание 34 550 (10%)
+#   в статьях главного отчёта перевод сидит в «Поставщик овощей» (160 000 = 60 000 + 100 000)
+ALISA_CASH_TYPES = (
+    ("Приход", 19_950),
+    ("Приход из другой кассы", 100_000),
+    ("Оплата счета", 380_050),
+    ("Расход", 150_000),
+    ("Перевод на другую кассу", 100_000),
+    ("Оплата поставщику", 120_000),
+)
+ALISA_CASH_INCOMES = (
+    ("Оплата счета", 380_050),
+    ("Приход", 19_950),
+    ("Приход из другой кассы", 100_000),
+)
+ALISA_CASH_EXPENSES = (
+    ("Поставщик овощей", 160_000),
+    ("Зарплата", 90_000),
+    ("инкассация", 80_000),
+    ("ком услуги", 40_000),
+)
+ALISA_CASH_DETAILS = (  # блок «Расходы» — без перевода между кассами
+    ("Поставщик овощей", 60_000),
+    ("Зарплата", 90_000),
+    ("инкассация", 80_000),
+    ("ком услуги", 40_000),
+)
+ALISA_DEPARTMENTS = (("Все отделы", 345_500), ("Кухня", 97_500), ("Бар", 248_000))
+
+
+def _save(wb: Workbook, broken: bool) -> bytes:
+    ws = wb.active
+    assert ws is not None
+    ws["A1"].font = Font(underline="single")
+    buf = io.BytesIO()
+    wb.save(buf)
+    return break_styles(buf.getvalue()) if broken else buf.getvalue()
+
+
+def make_alisa_cashbox_xlsx(
+    *,
+    title: str = CASH_PERIOD_TITLE,
+    opening: int | None = 200_000,
+    closing: int | None = 330_000,
+    types: Sequence[tuple[str, int]] = ALISA_CASH_TYPES,
+    incomes: Sequence[tuple[str, int]] = ALISA_CASH_INCOMES,
+    expenses: Sequence[tuple[str, int]] = ALISA_CASH_EXPENSES,
+    departments: Sequence[tuple[str, int]] = ALISA_DEPARTMENTS,
+    broken: bool = True,
+) -> bytes:
+    """«Отчет по кассе» в разметке NEON Alisa."""
+    income = sum(v for name, v in types if name.startswith(("Приход", "Оплата счета")))
+    expense = sum(v for _, v in types) - income
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.append(["Касса"])
+    ws.append([])
+    ws.append([title])
+    ws.append([])
+    ws.append([])
+    ws.append(["№", "Тип", "Наличные", "Безналичные", "Долг", "Не оплаченный", "Депозит", "Итого"])
+    for n, (name, value) in enumerate(types, start=1):
+        ws.append([n, name, value, 0, 0, 0, 0, value])
+    ws.append([None, "Баланс", None, None, 0, 0, 0, income - expense])
+    ws.append([])
+    ws.append([])
+    ws.append(["Приходы", None, None, None, "Расходы"])
+    ws.append([income, None, None, None, expense])
+    for left, right in zip_longest(incomes, expenses):
+        head: list[object] = [None] * 8
+        sub: list[object] = [None] * 8
+        if left:
+            head[0], head[2] = left
+            sub[1], sub[2] = "Наличные", left[1]
+        if right:
+            head[4], head[6] = right
+            sub[5], sub[6] = "Безналичные", right[1]
+        ws.append(head)
+        ws.append(sub)
+    ws.append([])
+    ws.append(["Отделы"])
+    for name, value in departments:
+        ws.append([name, None, value])
+    ws.append([])
+    ws.append(["Баланс дня: ", income - expense])
+    if opening is not None:
+        ws.append(["На начало дня: ", opening])
+    ws.append(["Приходы: ", income])
+    ws.append(["Расходы: ", expense])
+    if closing is not None:
+        ws.append(["На конец дня: ", closing])
+    ws.append([])
+    ws.append(["Долговые счета: ", 0])
+    return _save(wb, broken)
+
+
+def make_alisa_cash_details_xlsx(
+    label: str = "Расходы",
+    articles: Sequence[tuple[str, int]] = ALISA_CASH_DETAILS,
+    *,
+    title: str = CASH_PERIOD_TITLE,
+    total: int | None = None,
+    broken: bool = True,
+) -> bytes:
+    """Выгрузка блока «Расходы» (или «Приходы») со страницы отчёта по кассе."""
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.append([title])
+    ws.append([])
+    ws.append([])
+    ws.append([label])
+    ws.append([sum(v for _, v in articles) if total is None else total])
+    for name, value in articles:
+        ws.append([name, None, None, None, value])
+        ws.append([None, "Безналичные", None, None, value])
+        ws.append([None, None, "№", "Дата", "Сумма", "Описание"])
+        ws.append([None, None, 1, "02 ноября 2026", value, "оплата"])
+    return _save(wb, broken)

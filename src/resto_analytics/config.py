@@ -83,6 +83,23 @@ class CashFlowConfig(BaseModel):
     """Счета, которые словами похожи на денежные, но ими не являются."""
 
 
+class CashboxConfig(BaseModel):
+    """«Отчет по кассе» NEON Alisa: как узнавать переводы, инкассацию и оплату счетов."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    transfer_keywords: tuple[str, ...] = ("другой касс", "другую касс")
+    """Типы операций — переводы между своими кассами («Приход из другой кассы»)."""
+    collection_keywords: tuple[str, ...] = ("инкассац",)
+    """Статьи — деньги, вывезенные на свой счёт. Это не расход."""
+    bills_keywords: tuple[str, ...] = ("оплата счет",)
+    """Тип операции «Оплата счета» — сколько гости заплатили по счетам."""
+    income_type_keywords: tuple[str, ...] = ("приход", "оплата счет")
+    """Типы операций, которые приход (остальные — расход)."""
+    all_departments_keywords: tuple[str, ...] = ("все отделы",)
+    """Строка отделов с общими продажами."""
+
+
 class SummaryConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -103,6 +120,7 @@ class SummaryConfig(BaseModel):
     merge_similar_points: bool = True
     """Склеивать склады, чьи названия отличаются одной буквой (опечатка в iiko)."""
     cashflow: CashFlowConfig = Field(default_factory=CashFlowConfig)
+    cashbox: CashboxConfig = Field(default_factory=CashboxConfig)
 
     @field_validator("group_overrides")
     @classmethod
