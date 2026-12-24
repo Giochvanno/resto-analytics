@@ -27,6 +27,7 @@ from resto_analytics.bot.cashbox_views import (
     expenses_view,
 )
 from resto_analytics.bot.store import InMemoryReportStore
+from resto_analytics.bot.views import HELP_TEXT
 from resto_analytics.cli import EXIT_BAD_INPUT, EXIT_OK, main
 from resto_analytics.config import SummaryConfig
 from resto_analytics.domain.cashbox import CashboxDetails, CashboxReport
@@ -127,6 +128,7 @@ def test_overview_with_details_and_matching_dish_report() -> None:
     assert "Больше всего ушло: Зарплата 90 тыс · Поставщик овощей 60 тыс" in text
     assert "Статьи включают" not in text
     assert "✓ продажи по отделам совпадают с «Отчетом по блюдам»" in text
+    assert "Пришлите «Отчет по блюдам» ещё раз — подпишу его сводку этим периодом." in text
 
 
 def test_overview_with_problems() -> None:
@@ -233,7 +235,9 @@ def test_dish_report_gets_period_from_cash(env: Env) -> None:
     env.upload(make_alisa_menu_xlsx())
     env.upload(CASHBOX)
     env.upload(make_alisa_sales_xlsx())
-    assert env.replies()[-1].startswith("📊 Ноябрь 2026")
+    overview = env.replies()[-1]
+    assert overview.startswith("📊 Ноябрь 2026")
+    assert "Дат в «Отчете по блюдам»" not in overview
 
 
 def test_cash_after_dish_report_says_it_matches(env: Env) -> None:
@@ -246,6 +250,13 @@ def test_dish_report_with_other_total_keeps_no_period(env: Env) -> None:
     env.upload(make_alisa_cashbox_xlsx(departments=[("Все отделы", 1)]))
     env.upload(make_alisa_sales_xlsx())
     assert env.replies()[-1].startswith("📊 Отчет по блюдам")
+    assert "Дат в «Отчете по блюдам» Алисы нет" in env.replies()[-1]
+
+
+def test_help_explains_alisa_order() -> None:
+    text = plain(HELP_TEXT)
+    assert "NEON Alisa: в каком порядке" in text
+    assert "«Отчет по блюдам» — после кассы" in text
 
 
 def test_cash_buttons_ignore_other_reports(env: Env) -> None:

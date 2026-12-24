@@ -105,6 +105,9 @@ def _bills_lines(s: CashboxSummary, *, dish_report_matches: bool) -> list[str]:
         lines.append(" · ".join(f"{escape(d.name)} {fmt.money(d.amount)}" for d in s.departments))
     if dish_report_matches:
         lines.append("✓ продажи по отделам совпадают с «Отчетом по блюдам» — это один период")
+        lines.append(
+            "<i>Пришлите «Отчет по блюдам» ещё раз — подпишу его сводку этим периодом.</i>"
+        )
     return lines
 
 

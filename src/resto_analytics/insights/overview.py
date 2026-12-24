@@ -81,6 +81,8 @@ class MonthOverview(_Frozen):
     system: str = "iiko"
     """Учётная программа, из которой файл: «Проверьте в iiko» / «Проверьте в NEON Alisa»."""
     categories_missing: bool = False
+    period_missing: bool = False
+    """Отчёт NEON Alisa без дат: период можно взять из отчёта по кассе."""
     """Отчёт NEON Alisa без списка блюд: категорий, бара и кухни пока нет."""
 
     @property
@@ -180,4 +182,5 @@ def build_overview(summary: SalesSummary) -> MonthOverview:
         top_items_instead_of_groups=single_group,
         system=summary.meta.system,
         categories_missing=needs_menu_summary(summary),
+        period_missing=summary.meta.system != "iiko" and summary.meta.date_from is None,
     )

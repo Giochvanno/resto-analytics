@@ -148,6 +148,7 @@ def test_overview_without_menu(raw: SalesSummary) -> None:
     assert "Больше всего продаж\nпиво светлое 0,5 150 тыс · Кальян классический 80 тыс" in text
     assert "Выгоднее всего" not in text
     assert "Пришлите один раз выгрузку «Блюда → Блюда → Экспорт → Excel»" in text
+    assert "Дат в «Отчете по блюдам» Алисы нет. Пришлите сначала «Отчет по кассе»" in text
     assert "⚠️ Проверьте в NEON Alisa" in text
     assert "нет себестоимости: Кальян классический, Подарочный сертификат" in text
 
