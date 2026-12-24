@@ -8,6 +8,7 @@ import io
 import json
 import re
 from collections.abc import Iterator
+from decimal import Decimal
 from html import unescape
 from pathlib import Path
 
@@ -163,6 +164,11 @@ def test_details_saved_text() -> None:
         "📤 Расходы сохранены (01.11.2026 – 30.11.2026): 4 статьи, 270 тыс."
     )
     assert "Пришлите «Отчет по кассе»" in details_saved_text(d, applied=False)
+    assert "инкассация" not in details_saved_text(d, applied=False)
+    explained = plain(details_saved_text(d, applied=True, collection=Decimal(80_000)))
+    assert (
+        "Из них 80 тыс — инкассация (вывезли на счёт, это не расход): реально ушло 190 тыс."
+    ) in explained
     incomes = parse_report(make_alisa_cash_details_xlsx("Приходы"))
     assert isinstance(incomes, CashboxDetails)
     assert details_saved_text(incomes, applied=False) == INCOMES_NOT_NEEDED
@@ -225,6 +231,8 @@ def test_cash_then_expenses(env: Env) -> None:
     env.upload(DETAILS)
     saved, overview = env.replies()[-2:]
     assert saved.startswith("📤 Расходы сохранены")
+    assert "реально ушло 190 тыс" in saved  # как «ушло» в сводке кассы
+    assert "ушло 190 тыс" in overview
     assert "Зарплата 90 тыс · Поставщик овощей 60 тыс" in overview
     env.press(BoxNav(action=BoxAction.EXPENSES, report_id=env.report_id).pack())
     assert plain(env.session.sent(EditMessageText)[-1].text).startswith("Куда ушли деньги")

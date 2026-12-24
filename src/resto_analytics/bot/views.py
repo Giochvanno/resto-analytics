@@ -68,11 +68,12 @@ SHORT_ISSUE = {
 
 START_TEXT = (
     "Здравствуйте! Я считаю сводки по выгрузкам из iiko и NEON Alisa.\n\n"
-    "• «Отчет о продажах» iiko или «Отчет по блюдам» Алисы (.xlsx) — выручка, доход, "
+    "• Продажи: «Отчет о продажах» iiko или «Отчет по блюдам» Алисы — выручка, доход, "
     "что продаётся лучше всего, бар и кухня, точки сети и что проверить в учёте.\n"
-    "• «Отчет о движении денежных средств» iiko — остаток на начало, приход, расход, "
-    "остаток на конец по каждому счёту и куда ушли деньги.\n\n"
-    "Подробности и Excel — по кнопкам под обзором."
+    "• Деньги: «Отчет по кассе» Алисы или «Отчет о движении денежных средств» iiko — "
+    "остаток на начало, приход, расход, остаток на конец и куда ушли деньги.\n\n"
+    "Пришлите файл .xlsx. Подробности и Excel — по кнопкам под обзором, "
+    "какие файлы Алисы нужны и в каком порядке — в /help."
 )
 HELP_TEXT = (
     "<b>Как пользоваться</b>\n"
@@ -87,8 +88,9 @@ HELP_TEXT = (
     "• «Отчет по кассе», потом «Расходы» — касса с точными статьями.\n"
     "• «Отчет по блюдам» — после кассы: дат в нём нет, период бот возьмёт из кассы.\n"
     "В другом порядке тоже работает — бот подскажет, чего не хватает.\n\n"
-    "Доход и коэффициент по умолчанию считаются от продаж без обслуживания: "
-    "10% — плата за работу зала, а не за блюдо."
+    "<b>iiko: обслуживание</b>\n"
+    "Если в отчёте есть обслуживание, доход и коэффициент по умолчанию считаются "
+    "от продаж без него: 10% — плата за работу зала, а не за блюдо."
 )
 
 
@@ -130,8 +132,9 @@ def overview_view(summary: SalesSummary, report_id: int) -> View:
         f"Выручка <b>{fmt.money(ov.sales_total)}</b> тг",
         f"Валовый доход <b>{fmt.money(ov.gross)}</b> · "
         f"коэффициент <b>{fmt.coef(ov.coefficient)}</b>",
-        f"<i>Доход и коэффициент — от {_base_label(ov.margin_base)}.</i>",
     ]
+    if ov.service:  # без обслуживания (NEON Alisa) уточнять не о чем
+        lines.append(f"<i>Доход и коэффициент — от {_base_label(ov.margin_base)}.</i>")
     if ov.top_sellers:
         sellers = " · ".join(f"{escape(g.name)} {fmt.money(g.sales)}" for g in ov.top_sellers)
         lines += ["", "<b>Больше всего продаж</b>", sellers]
@@ -240,8 +243,7 @@ def groups_view(summary: SalesSummary, report_id: int) -> View:
         [
             f"<b>{escape(title)} · все группы</b>",
             f"<pre>{escape(chr(10).join(rows))}</pre>",
-            f"Продажи — {_base_short(summary.config.margin_base)}. "
-            "Нажмите на группу, чтобы увидеть её позиции.",
+            _groups_hint(summary),
         ]
     )
     kb = InlineKeyboardBuilder()
@@ -256,6 +258,13 @@ def groups_view(summary: SalesSummary, report_id: int) -> View:
     _back(back, report_id)
     kb.attach(back)
     return View(text, kb.as_markup())
+
+
+def _groups_hint(summary: SalesSummary) -> str:
+    hint = "Нажмите на группу, чтобы увидеть её позиции."
+    if not summary.total.service:
+        return hint
+    return f"Продажи — {_base_short(summary.config.margin_base)}. {hint}"
 
 
 # ---------- одна группа ----------

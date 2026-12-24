@@ -126,9 +126,9 @@ def test_unknown_format_lists_what_is_supported() -> None:
     with pytest.raises(ParseError) as exc:
         parse_report(data)
     message = str(exc.value)
-    assert message.startswith("Не узнал формат отчёта.")
+    assert message.startswith("Не узнал этот файл.")
     for fmt in KNOWN_FORMATS:
-        assert fmt.title in message
+        assert fmt.name in message
 
 
 def test_broken_file_is_reported_by_registry_too() -> None:

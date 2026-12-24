@@ -18,12 +18,15 @@ from resto_analytics.bot.handlers import (
     NOT_EXCEL,
     OLD_XLS,
     OUTDATED_BUTTON,
+    SEE_HELP,
     STALE,
     TOO_BIG,
 )
 from resto_analytics.bot.store import InMemoryReportStore, StoredReport
 from resto_analytics.bot.views import HELP_TEXT, START_TEXT, Action, Nav
 from resto_analytics.config import MarginBase, SummaryConfig
+from resto_analytics.parsing.registry import OWN_EXCEL
+from resto_analytics.service import summarize_to_excel
 from tests.factories import SAMPLE_LINES, make_iiko_xlsx
 from tests.telegram_fakes import (
     CHAT,
@@ -210,6 +213,25 @@ def test_unknown_button_is_answered(env: BotEnv) -> None:
     """Кнопки прошлой версии бота не должны крутиться вечно."""
     env.send(callback_update("old:format:1"))
     assert env.alert().text == OUTDATED_BUTTON
+
+
+def test_start_and_hint_know_alisa_cash() -> None:
+    for text in (START_TEXT, SEND_FILE):
+        assert "«Отчет по кассе»" in text
+        assert "/help" in text
+
+
+def test_unknown_file_points_to_help(env: BotEnv) -> None:
+    env.upload(make_iiko_xlsx([], columns=["Что-то", "Ещё"]))
+    text = env.session.last_text()
+    assert text.startswith("Не узнал этот файл.")
+    assert text.endswith(SEE_HELP)
+
+
+def test_own_excel_is_recognised(env: BotEnv, sample_xlsx: bytes) -> None:
+    """Отец может переслать боту его же Excel — объясняем, а не «не узнал формат»."""
+    env.upload(summarize_to_excel(sample_xlsx).content)
+    assert env.session.last_text() == OWN_EXCEL
 
 
 def test_broken_file(env: BotEnv) -> None:

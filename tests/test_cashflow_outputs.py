@@ -108,7 +108,7 @@ def test_cashflow_excel_through_service() -> None:
     assert sheet(result.content, "Деньги")["B7"].value == 569_000
 
 
-def test_unknown_file_mentions_cash_flow_columns() -> None:
+def test_unknown_file_mentions_cash_flow_report() -> None:
     wb = Workbook()
     ws = wb.active
     assert ws is not None
@@ -116,7 +116,7 @@ def test_unknown_file_mentions_cash_flow_columns() -> None:
     ws.append([1, 2])
     buf = io.BytesIO()
     wb.save(buf)
-    with pytest.raises(ParseError, match="Приход/Расход"):
+    with pytest.raises(ParseError, match="«Отчет о движении денежных средств»"):
         parse_report(buf.getvalue())
 
 

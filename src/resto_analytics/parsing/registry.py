@@ -27,45 +27,79 @@ AnyDocument = AnyReport | Menu | CashboxDetails
 RowsParser = Callable[[Sequence[Sequence[object]], str], AnyDocument | None]
 
 
+IIKO = "iiko"
+ALISA = "NEON Alisa"
+
+
 @dataclass(frozen=True, slots=True)
 class Format:
     id: str
-    title: str
+    system: str
+    name: str
     parse: RowsParser
+
+    @property
+    def title(self) -> str:
+        return f"{self.system}: {self.name}"
 
 
 KNOWN_FORMATS: tuple[Format, ...] = (
     Format(
         iiko_cashflow.FORMAT_ID,
-        "iiko: «Отчет о движении денежных средств»",
+        IIKO,
+        "«Отчет о движении денежных средств»",
         iiko_cashflow.parse_rows,
     ),
-    Format(alisa.SALES_FORMAT_ID, "NEON Alisa: «Отчет по блюдам»", alisa.parse_sales_rows),
-    Format(alisa.MENU_FORMAT_ID, "NEON Alisa: «Блюда» (список блюд)", alisa.parse_menu_rows),
-    Format(
-        alisa_cash.REPORT_FORMAT_ID, "NEON Alisa: «Отчет по кассе»", alisa_cash.parse_report_rows
-    ),
+    Format(alisa.SALES_FORMAT_ID, ALISA, "«Отчет по блюдам»", alisa.parse_sales_rows),
+    Format(alisa.MENU_FORMAT_ID, ALISA, "«Блюда» (список блюд)", alisa.parse_menu_rows),
+    Format(alisa_cash.REPORT_FORMAT_ID, ALISA, "«Отчет по кассе»", alisa_cash.parse_report_rows),
     Format(
         alisa_cash.DETAILS_FORMAT_ID,
-        "NEON Alisa: «Расходы» или «Приходы» со страницы отчёта по кассе",
+        ALISA,
+        "«Расходы» со страницы отчёта по кассе",
         alisa_cash.parse_details_rows,
     ),
-    Format(iiko_olap.FORMAT_ID, "iiko: OLAP-отчёт по продажам по складам", iiko_olap.parse_rows),
-    Format(iiko_sales.FORMAT_ID, "iiko: «Отчет о продажах»", iiko_sales.parse_rows),
+    Format(iiko_olap.FORMAT_ID, IIKO, "OLAP-отчёт по продажам по складам", iiko_olap.parse_rows),
+    Format(iiko_sales.FORMAT_ID, IIKO, "«Отчет о продажах»", iiko_sales.parse_rows),
 )
+
+OWN_EXCEL_SHEETS: tuple[frozenset[str], ...] = (
+    frozenset({"Сводка", "Позиции"}),  # сводка продаж
+    frozenset({"Касса", "Расходы"}),  # касса NEON Alisa
+    frozenset({"Деньги", "Статьи"}),  # движение денег iiko
+)
+"""Листы Excel, который делает сам бот (export/). Такой файл — не выгрузка, а наша сводка."""
+OWN_EXCEL = (
+    "Это Excel, который сделал я сам. Для сводки нужна исходная выгрузка из iiko или NEON Alisa."
+)
+
+
+class UnknownFormatError(ParseError):
+    """Excel открылся, но ни один формат его не узнал."""
+
+
+class OwnExcelError(ParseError):
+    """Прислали Excel, который сделал сам бот."""
+
+
+def _unknown_format_text() -> str:
+    def names(system: str) -> str:
+        return ", ".join(f.name for f in KNOWN_FORMATS if f.system == system)
+
+    return (
+        f"Не узнал этот файл. Я понимаю выгрузки {IIKO}: {names(IIKO)} — и {ALISA}: {names(ALISA)}."
+    )
 
 
 def parse_report(source: bytes | BinaryIO | Path) -> AnyDocument:
     """Определяет формат выгрузки iiko и читает её. Бросает ParseError с понятным текстом."""
+    titles: set[str] = set()
     for sheet in iter_sheets(source):
+        titles.add(sheet.title)
         for fmt in KNOWN_FORMATS:
             report = fmt.parse(sheet.rows, sheet.title)
             if report is not None:
                 return report
-    known = "; ".join(f.title for f in KNOWN_FORMATS)
-    raise ParseError(
-        f"Не узнал формат отчёта. Сейчас понимаю: {known}. "
-        "Для продаж нужны столбцы «Категория» или «Группа», «Выручка» (или «Сумма со скидкой») "
-        "и «Себестоимость»; для движения денег — «Статья ДДС 1-ого уровня» и «Приход/Расход»; "
-        "для NEON Alisa — «Отчет по блюдам», «Блюда» или «Отчет по кассе» в Excel."
-    )
+    if any(own <= titles for own in OWN_EXCEL_SHEETS):
+        raise OwnExcelError(OWN_EXCEL)
+    raise UnknownFormatError(_unknown_format_text())

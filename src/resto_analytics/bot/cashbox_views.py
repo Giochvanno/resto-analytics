@@ -160,8 +160,10 @@ def cashbox_view_for(action: BoxAction, summary: CashboxSummary, report_id: int)
     return cashbox_overview_view(summary, report_id)
 
 
-def details_saved_text(details: CashboxDetails, *, applied: bool) -> str:
-    """Ответ на выгрузку «Расходы»."""
+def details_saved_text(
+    details: CashboxDetails, *, applied: bool, collection: Decimal = ZERO
+) -> str:
+    """Ответ на выгрузку «Расходы». collection — инкассация среди её статей."""
     if details.direction is Direction.IN:
         return INCOMES_NOT_NEEDED
     period = details.meta.period_label or "без периода"
@@ -169,6 +171,11 @@ def details_saved_text(details: CashboxDetails, *, applied: bool) -> str:
         f"<b>📤 Расходы сохранены</b> ({escape(period)}): "
         f"{fmt.plural(len(details.articles), ARTICLE_FORMS)}, {fmt.money(details.total)}."
     )
+    if collection:
+        head += (
+            f"\nИз них {fmt.money(collection)} — инкассация (вывезли на счёт, это не расход): "
+            f"реально ушло {fmt.money(details.total - collection)}."
+        )
     if applied:
         return head + "\nСтатьи в сводке кассы теперь точные — без переводов между кассами."
     return head + "\nПришлите «Отчет по кассе» за этот же период — покажу всё вместе."

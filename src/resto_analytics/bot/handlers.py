@@ -44,8 +44,13 @@ from resto_analytics.domain.cashflow import CashFlowReport, Direction
 from resto_analytics.domain.menu import Menu
 from resto_analytics.domain.models import SalesReport
 from resto_analytics.parsing.errors import ParseError
-from resto_analytics.parsing.registry import parse_report
-from resto_analytics.reports.cashbox import CashboxSummary, build_cashbox_summary, usable_details
+from resto_analytics.parsing.registry import OwnExcelError, UnknownFormatError, parse_report
+from resto_analytics.reports.cashbox import (
+    CashboxSummary,
+    build_cashbox_summary,
+    details_collection,
+    usable_details,
+)
 from resto_analytics.reports.cashflow import CashFlowSummary, build_cashflow_summary
 from resto_analytics.reports.group_summary import SalesSummary, build_group_summary
 from resto_analytics.reports.menu_join import apply_menu, needs_menu
@@ -54,10 +59,11 @@ from resto_analytics.service import to_excel
 logger = logging.getLogger(__name__)
 
 XLSX_SUFFIXES = (".xlsx", ".xlsm")
-OLD_XLS = "Это старый формат .xls. Выгрузите отчёт из iiko в .xlsx и пришлите ещё раз."
-NOT_EXCEL = "Нужен файл Excel (.xlsx) — выгрузка отчёта из iiko."
-TOO_BIG = "Файл больше {limit:g} МБ. Это точно выгрузка отчёта из iiko?"
+OLD_XLS = "Это старый формат .xls. Выгрузите отчёт заново в формате Excel (.xlsx) и пришлите."
+NOT_EXCEL = "Нужен файл Excel (.xlsx) — выгрузка отчёта из iiko или NEON Alisa."
+TOO_BIG = "Файл больше {limit:g} МБ — для выгрузки отчёта это слишком много. Это точно тот файл?"
 CANT_READ = "Не получилось прочитать файл.\n\n{error}"
+SEE_HELP = "Откуда их выгрузить — в /help."
 EXPIRED = "Отчёт уже не в памяти бота. Пришлите файл ещё раз."
 STALE = "Это кнопки старого отчёта. Используйте последний обзор."
 DOWNLOAD_FAILED = "Не получилось скачать файл из Telegram — похоже, сбой сети. Пришлите ещё раз."
@@ -134,7 +140,7 @@ async def on_document(
     try:
         report = await asyncio.to_thread(parse_report, data)
     except ParseError as exc:
-        await message.answer(CANT_READ.format(error=exc))
+        await message.answer(_cant_read(exc))
         return
 
     previous = store.get(message.chat.id)
@@ -184,6 +190,14 @@ async def on_document(
         )
         view = overview_view(summary, stored.report_id)
     await message.answer(view.text, reply_markup=view.keyboard)
+
+
+def _cant_read(error: ParseError) -> str:
+    if isinstance(error, OwnExcelError):
+        return str(error)
+    if isinstance(error, UnknownFormatError):
+        return f"{error}\n\n{SEE_HELP}"
+    return CANT_READ.format(error=error)
 
 
 def _refusal(document: Document, max_upload_bytes: int) -> str | None:
@@ -252,14 +266,15 @@ async def _on_details(
         await message.answer(details_saved_text(details, applied=False))
         return
     store.save_details(message.chat.id, details)
+    collection = details_collection(details, config.cashbox)
     if (
         previous is None
         or not isinstance(previous.report, CashboxReport)
         or not usable_details(previous.report, details)
     ):
-        await message.answer(details_saved_text(details, applied=False))
+        await message.answer(details_saved_text(details, applied=False, collection=collection))
         return
-    await message.answer(details_saved_text(details, applied=True))
+    await message.answer(details_saved_text(details, applied=True, collection=collection))
     stored = store.save(message.chat.id, previous.report, previous.filename, previous.margin_base)
     box = build_cashbox_summary(previous.report, config, details)
     view = cashbox_overview_view(box, stored.report_id)

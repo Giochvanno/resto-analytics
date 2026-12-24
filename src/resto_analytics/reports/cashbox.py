@@ -133,6 +133,11 @@ def _sum(items: tuple[Amount, ...], keywords: tuple[str, ...]) -> Decimal:
     return sum((i.amount for i in items if _matches(i.name, keywords)), ZERO)
 
 
+def details_collection(details: CashboxDetails, config: CashboxConfig) -> Decimal:
+    """Сколько в выгрузке «Расходы» — инкассация: деньги вывезли на счёт, это не расход."""
+    return _sum(details.articles, config.collection_keywords)
+
+
 def usable_details(report: CashboxReport, details: CashboxDetails | None) -> bool:
     """Подходят ли «Расходы» к этому отчёту: это расходы и период тот же."""
     if details is None or details.direction is not Direction.OUT:

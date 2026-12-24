@@ -19,7 +19,14 @@ from resto_analytics.bot import format as fmt
 from resto_analytics.bot.app import create_dispatcher
 from resto_analytics.bot.handlers import STALE
 from resto_analytics.bot.store import InMemoryReportStore
-from resto_analytics.bot.views import Action, Nav, menu_saved_text, overview_view, point_view
+from resto_analytics.bot.views import (
+    Action,
+    Nav,
+    groups_view,
+    menu_saved_text,
+    overview_view,
+    point_view,
+)
 from resto_analytics.cli import EXIT_BAD_INPUT, EXIT_OK, main
 from resto_analytics.config import SummaryConfig
 from resto_analytics.domain.menu import Menu
@@ -151,6 +158,7 @@ def test_overview_without_menu(raw: SalesSummary) -> None:
     assert "Дат в «Отчете по блюдам» Алисы нет. Пришлите сначала «Отчет по кассе»" in text
     assert "⚠️ Проверьте в NEON Alisa" in text
     assert "нет себестоимости: Кальян классический, Подарочный сертификат" in text
+    assert "обслуживания" not in text  # в «Отчете по блюдам» его нет — и уточнять не о чем
 
 
 def test_overview_with_menu_shows_bar_and_kitchen(joined: SalesSummary) -> None:
@@ -190,8 +198,19 @@ def test_single_point_screen(joined: SalesSummary) -> None:
 
 
 def test_iiko_overview_still_says_iiko() -> None:
-    text = plain(overview_view(summarize(make_iiko_xlsx(SAMPLE_LINES)), 1).text)
+    summary = summarize(make_iiko_xlsx(SAMPLE_LINES))
+    text = plain(overview_view(summary, 1).text)
     assert "Проверьте в iiko" in text
+    assert "Доход и коэффициент — от продаж без обслуживания." in text
+    assert plain(groups_view(summary, 1).text).endswith(
+        "Продажи — без обслуживания. Нажмите на группу, чтобы увидеть её позиции."
+    )
+
+
+def test_groups_hint_without_service(joined: SalesSummary) -> None:
+    text = plain(groups_view(joined, 1).text)
+    assert text.endswith("\nНажмите на группу, чтобы увидеть её позиции.")
+    assert "обслуживания" not in text
 
 
 @pytest.mark.parametrize(
