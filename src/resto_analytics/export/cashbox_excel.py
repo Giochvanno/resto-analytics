@@ -9,12 +9,12 @@
 
 from __future__ import annotations
 
-import io
 from decimal import Decimal
 
 from openpyxl import Workbook
 from openpyxl.worksheet.worksheet import Worksheet
 
+from resto_analytics.export.book import empty_workbook, workbook_bytes
 from resto_analytics.export.styles import (
     BOLD,
     GREY,
@@ -38,15 +38,15 @@ def cashbox_filename(summary: CashboxSummary) -> str:
 
 
 def write_cashbox_xlsx(summary: CashboxSummary) -> bytes:
-    wb = Workbook()
-    ws = wb.active
-    assert ws is not None  # у нового Workbook всегда есть активный лист
-    ws.title = "Касса"
-    _write_cash_sheet(ws, summary)
+    wb = empty_workbook()
+    add_cashbox_sheets(wb, summary)
+    return workbook_bytes(wb)
+
+
+def add_cashbox_sheets(wb: Workbook, summary: CashboxSummary) -> None:
+    """Листы кассы — в конец книги, рядом с листами продаж."""
+    _write_cash_sheet(wb.create_sheet("Касса"), summary)
     _write_expenses_sheet(wb.create_sheet("Расходы"), summary)
-    buffer = io.BytesIO()
-    wb.save(buffer)
-    return buffer.getvalue()
 
 
 def _put(ws: Worksheet, row: int, label: str, value: Decimal | None, *, bold: bool = False) -> None:

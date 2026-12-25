@@ -13,7 +13,6 @@
 
 from __future__ import annotations
 
-import io
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -24,6 +23,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 
 from resto_analytics.config import LastColumn, MarginBase
 from resto_analytics.domain.money import percent
+from resto_analytics.export.book import empty_workbook, workbook_bytes
 from resto_analytics.export.styles import (
     BOLD,
     BORDER,
@@ -94,12 +94,17 @@ def _ratio_or_dash(value: Decimal | None) -> float | str:
 
 
 def write_summary_xlsx(summary: SalesSummary, options: ExcelOptions | None = None) -> bytes:
+    wb = empty_workbook()
+    add_sales_sheets(wb, summary, options)
+    return workbook_bytes(wb)
+
+
+def add_sales_sheets(
+    wb: Workbook, summary: SalesSummary, options: ExcelOptions | None = None
+) -> None:
+    """Листы сводки продаж — в конец книги, рядом с листами других выгрузок."""
     options = options or ExcelOptions()
-    wb = Workbook()
-    ws = wb.active
-    assert ws is not None  # у нового Workbook всегда есть активный лист
-    ws.title = "Сводка"
-    _write_summary_sheet(ws, summary, options)
+    _write_summary_sheet(wb.create_sheet("Сводка"), summary, options)
     _write_items_sheet(wb.create_sheet("Позиции"), summary, options)
     if len(summary.points) == 1:  # один ресторан (NEON Alisa): вместо точек — бар и кухня
         _write_departments_sheet(wb.create_sheet(DEPARTMENTS_SHEET), summary)
@@ -108,10 +113,6 @@ def write_summary_xlsx(summary: SalesSummary, options: ExcelOptions | None = Non
         _write_matrix_sheet(wb.create_sheet("Категории × точки"), summary)
     if summary.issues:
         _write_issues_sheet(wb.create_sheet("Проверка данных"), summary)
-
-    buffer = io.BytesIO()
-    wb.save(buffer)
-    return buffer.getvalue()
 
 
 DEPARTMENTS_SHEET = "Бар и кухня"
