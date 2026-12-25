@@ -16,7 +16,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from resto_analytics.bot import format as fmt
 from resto_analytics.bot.cash_views import balance_block
-from resto_analytics.bot.views import View
+from resto_analytics.bot.views import TO_SUMMARY, View
 from resto_analytics.domain.cashbox import CashboxDetails
 from resto_analytics.domain.cashflow import Direction
 from resto_analytics.domain.money import ZERO
@@ -47,7 +47,7 @@ class BoxNav(CallbackData, prefix="box"):
     report_id: int
 
 
-def _signed(value: Decimal) -> str:
+def signed(value: Decimal) -> str:
     return f"+{fmt.money(value)}" if value > ZERO else fmt.money(value)
 
 
@@ -57,8 +57,13 @@ def _title(summary: CashboxSummary) -> str:
 
 
 def cashbox_overview_view(
-    summary: CashboxSummary, report_id: int, *, dish_report_matches: bool = False
+    summary: CashboxSummary,
+    report_id: int,
+    *,
+    dish_report_matches: bool = False,
+    back: CallbackData | None = None,
 ) -> View:
+    """back — куда ведёт «« К сводке» (касса, открытая из «Сводки» папки)."""
     s = summary
     lines = [f"<b>💰 Касса · {escape(_title(s))}</b>"]
     if s.balance_ok:
@@ -73,14 +78,14 @@ def cashbox_overview_view(
     lines += _bills_lines(s, dish_report_matches=dish_report_matches)
     lines += _expense_lines(s)
     lines += [f"⚠️ {issue.kind.label}: {fmt.money(issue.amount)}" for issue in s.issues]
-    return View("\n".join(lines), _overview_keyboard(s, report_id))
+    return View("\n".join(lines), _overview_keyboard(s, report_id, back))
 
 
 def _real_lines(s: CashboxSummary) -> list[str]:
     lines = [
         "<b>Реально, без переводов между кассами и инкассации</b>",
         f"пришло {fmt.money(s.real_income)} · ушло {fmt.money(s.real_expense)} · "
-        f"итог {_signed(s.real_net)}",
+        f"итог {signed(s.real_net)}",
     ]
     moved = []
     if s.transfers_out:
@@ -123,7 +128,9 @@ def _expense_lines(s: CashboxSummary) -> list[str]:
     return lines
 
 
-def _overview_keyboard(summary: CashboxSummary, report_id: int) -> InlineKeyboardMarkup:
+def _overview_keyboard(
+    summary: CashboxSummary, report_id: int, back: CallbackData | None
+) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     if summary.expenses:
         kb.button(
@@ -131,6 +138,8 @@ def _overview_keyboard(summary: CashboxSummary, report_id: int) -> InlineKeyboar
             callback_data=BoxNav(action=BoxAction.EXPENSES, report_id=report_id),
         )
     kb.button(text="📎 Excel", callback_data=BoxNav(action=BoxAction.EXCEL, report_id=report_id))
+    if back is not None:
+        kb.button(text=TO_SUMMARY, callback_data=back)
     kb.adjust(2)
     return kb.as_markup()
 

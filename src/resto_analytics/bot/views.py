@@ -31,6 +31,7 @@ MAX_GROUPS_ON_SCREEN = 60
 MAX_ISSUES_PER_KIND = 8
 MAX_CATEGORIES_IN_POINT = 15
 MAX_AMBIGUOUS = 5
+TO_SUMMARY = "« К сводке"
 DISH_FORMS = ("блюдо", "блюда", "блюд")
 CATEGORY_FORMS = ("категория", "категории", "категорий")
 GROUP_BUTTONS_PER_ROW = 3
@@ -105,20 +106,23 @@ def _missing_hints(ov: MonthOverview) -> list[str]:
     if ov.period_missing:
         lines += [
             "",
-            "<i>Дат в «Отчете по блюдам» Алисы нет. Пришлите сначала «Отчет по кассе» "
-            "за тот же период, а потом этот отчёт ещё раз — подпишу сводку датами.</i>",
+            "<i>Дат в «Отчете по блюдам» Алисы нет: период даст «Отчет по кассе» "
+            "за тот же месяц в этой папке.</i>",
         ]
     if ov.categories_missing:
         lines += [
             "",
-            "<i>В «Отчете по блюдам» Алисы нет категорий. Пришлите один раз выгрузку "
+            "<i>Категорий в «Отчете по блюдам» Алисы нет: пришлите выгрузку "
             "«Блюда → Блюда → Экспорт → Excel» — разложу продажи по категориям, "
             "бару и кухне.</i>",
         ]
     return lines
 
 
-def overview_view(summary: SalesSummary, report_id: int) -> View:
+def overview_view(
+    summary: SalesSummary, report_id: int, *, back: CallbackData | None = None
+) -> View:
+    """back — куда ведёт «« К сводке» (обзор, открытый из «Сводки» папки)."""
     ov = build_overview(summary)
     title = fmt.period_title(ov.date_from, ov.date_to, ov.title)
     if ov.restaurant:
@@ -164,10 +168,10 @@ def overview_view(summary: SalesSummary, report_id: int) -> View:
     lines.append("")
     if ov.issues:
         lines.append(f"<b>⚠️ Проверьте в {ov.system}</b>")
-        lines += [f"• {_issue_line(issue)}" for issue in ov.issues]
+        lines += [f"• {issue_line(issue)}" for issue in ov.issues]
     else:
         lines.append("✓ Проблем в учёте не найдено")
-    return View("\n".join(lines), _overview_keyboard(ov, report_id))
+    return View("\n".join(lines), _overview_keyboard(ov, report_id, back))
 
 
 def _base_label(base: MarginBase) -> str:
@@ -184,7 +188,7 @@ def _margins(groups: tuple[GroupFact, ...]) -> str:
     return " · ".join(f"{escape(g.name)} {escape(fmt.coef_cell(g.coefficient))}" for g in groups)
 
 
-def _issue_line(issue: IssueFact) -> str:
+def issue_line(issue: IssueFact) -> str:
     def example(e: IssueExample) -> str:
         if issue.kind is IssueKind.LOW_MARGIN and e.coefficient is not None:
             return f"{escape(e.item)} {fmt.coef(e.coefficient)}"
@@ -196,7 +200,9 @@ def _issue_line(issue: IssueFact) -> str:
     return f"{SHORT_ISSUE[issue.kind]}: {names}{more}"
 
 
-def _overview_keyboard(ov: MonthOverview, report_id: int) -> InlineKeyboardMarkup:
+def _overview_keyboard(
+    ov: MonthOverview, report_id: int, back: CallbackData | None
+) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="📋 Все группы", callback_data=Nav(action=Action.GROUPS, report_id=report_id))
     if ov.departments:
@@ -222,6 +228,8 @@ def _overview_keyboard(ov: MonthOverview, report_id: int) -> InlineKeyboardMarku
             else "Считать с обслуживанием"
         )
         kb.button(text=f"🔁 {toggle}", callback_data=Nav(action=Action.TOGGLE, report_id=report_id))
+    if back is not None:
+        kb.button(text=TO_SUMMARY, callback_data=back)
     kb.adjust(2)
     return kb.as_markup()
 

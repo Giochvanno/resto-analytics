@@ -154,8 +154,8 @@ def test_overview_without_menu(raw: SalesSummary) -> None:
     assert "✓ сумма совпадает с «Итого» в файле" in text
     assert "Больше всего продаж\nпиво светлое 0,5 150 тыс · Кальян классический 80 тыс" in text
     assert "Выгоднее всего" not in text
-    assert "Пришлите один раз выгрузку «Блюда → Блюда → Экспорт → Excel»" in text
-    assert "Дат в «Отчете по блюдам» Алисы нет. Пришлите сначала «Отчет по кассе»" in text
+    assert "пришлите выгрузку «Блюда → Блюда → Экспорт → Excel»" in text
+    assert "Дат в «Отчете по блюдам» Алисы нет: период даст «Отчет по кассе»" in text
     assert "⚠️ Проверьте в NEON Alisa" in text
     assert "нет себестоимости: Подарочный сертификат" in text  # кальян — по названию, задумано
     assert "обслуживания" not in text  # в «Отчете по блюдам» его нет — и уточнять не о чем
@@ -177,7 +177,7 @@ def test_overview_with_menu_shows_bar_and_kitchen(joined: SalesSummary) -> None:
         "Бар 248 тыс (4,43) · Кухня 93 тыс (2,61) · Без склада 5 тыс (—)"
     ) in text
     assert "По точкам" not in text
-    assert "Пришлите один раз" not in text
+    assert "пришлите выгрузку «Блюда" not in text
     assert buttons(view.keyboard) == [
         "📋 Все группы",
         "🍸 Бар и кухня",
@@ -283,7 +283,7 @@ def bot_env() -> Iterator[AlisaBot]:
 def test_report_first_then_menu(bot_env: AlisaBot) -> None:
     bot_env.upload(SALES)
     first_id = bot_env.report_id
-    assert "Пришлите один раз выгрузку «Блюда" in bot_env.replies()[-1]
+    assert "пришлите выгрузку «Блюда" in bot_env.replies()[-1]
 
     bot_env.upload(MENU_FILE, "Блюда.xlsx")
     saved, overview = bot_env.replies()[-2:]
