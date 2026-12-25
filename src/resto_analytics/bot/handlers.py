@@ -11,7 +11,14 @@ from dataclasses import replace
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNetworkError
 from aiogram.filters import Command, CommandStart
-from aiogram.types import BufferedInputFile, CallbackQuery, Document, ErrorEvent, Message
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    Document,
+    ErrorEvent,
+    InlineKeyboardMarkup,
+    Message,
+)
 from aiohttp import ClientError
 
 from resto_analytics.bot.answers import SEND_FILE, QuestionAnswerer
@@ -40,6 +47,7 @@ from resto_analytics.bot.folder_views import (
     back_to_summary,
     folder_card_view,
     folder_summary_view,
+    outdated,
 )
 from resto_analytics.bot.queue import Debouncer
 from resto_analytics.bot.store import ReportStore, StoredReport
@@ -175,6 +183,7 @@ async def on_document(
             document=report,
             name=name,
             data=data,
+            config=config,
             restaurant=restaurant,
             cards=cards,
         )
@@ -258,6 +267,7 @@ async def _to_folder(
     document: AnyDocument,
     name: str,
     data: bytes,
+    config: SummaryConfig,
     restaurant: str,
     cards: Debouncer,
 ) -> None:
@@ -274,40 +284,65 @@ async def _to_folder(
         if folder is None:
             folder = Folder(store.next_id(), restaurant)
         elif not folder.fits(period_of(document)):  # другой период — новая папка
-            await _retire(bot, chat_id, folder)
+            await _retire(bot, store, config, chat_id, folder)
             folder = folder.successor(store.next_id())
         folder = folder.with_file(FolderFile(role, name, document, data))  # type: ignore[arg-type]
+    folder = await _outdate_summary(bot, store, config, chat_id, folder)
     store.save_folder(chat_id, folder)
-    _forget_summary(store, chat_id)
     logger.info("bot folder: chat=%s file=%s files=%d", chat_id, role, len(folder.files))
     await cards.run(chat_id, lambda: _post_card(bot, store, chat_id))
 
 
-def _forget_summary(store: ReportStore, chat_id: int) -> None:
-    """Папка изменилась — старая «Сводка» больше не правда."""
+async def _outdate_summary(
+    bot: Bot, store: ReportStore, config: SummaryConfig, chat_id: int, folder: Folder
+) -> Folder:
+    """Папка изменилась — прежняя «Сводка» больше не правда: забываем её и подписываем в чате.
+
+    Сообщение остаётся (это история), но без кнопок и с пометкой, что оно устарело,
+    чтобы при прокрутке чата старые цифры не приняли за свежие.
+    """
     stored = store.get(chat_id)
-    if stored is not None and isinstance(stored.report, FolderReport):
+    snapshot = stored if stored is not None and isinstance(stored.report, FolderReport) else None
+    if snapshot is not None:
         store.forget(chat_id)
+    message_id = folder.summary_message_id
+    if message_id is None:
+        return folder
+    if snapshot is None:
+        await _strip_buttons(bot, chat_id, message_id)
+    else:
+        assert isinstance(snapshot.report, FolderReport)
+        sales, cash = _folder_summaries(snapshot, config)
+        view = folder_summary_view(snapshot.report, sales, cash, snapshot.report_id)
+        try:
+            await bot.edit_message_text(
+                outdated(view.text),
+                chat_id=chat_id,
+                message_id=message_id,
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[]),
+            )
+        except TelegramBadRequest:  # сообщение удалили — подписывать нечего
+            logger.debug("could not mark summary %s as outdated", message_id)
+    return replace(folder, summary_message_id=None)
 
 
 async def _post_card(bot: Bot, store: ReportStore, chat_id: int) -> None:
-    """Новая карточка — вниз чата; прежнюю убираем, у устаревшей «Сводки» снимаем кнопки."""
+    """Новая карточка — вниз чата, прежнюю убираем."""
     folder = store.get_folder(chat_id)
     if folder is None:
         return
     view = folder_card_view(folder)
     sent = await bot.send_message(chat_id, view.text, reply_markup=view.keyboard)
     await _remove_message(bot, chat_id, folder.card_message_id)
-    await _strip_buttons(bot, chat_id, folder.summary_message_id)
-    store.save_folder(
-        chat_id, replace(folder, card_message_id=sent.message_id, summary_message_id=None)
-    )
+    store.save_folder(chat_id, replace(folder, card_message_id=sent.message_id))
 
 
-async def _retire(bot: Bot, chat_id: int, folder: Folder) -> None:
-    """Папку сменила другая: её карточка и «Сводка» остаются в чате только текстом."""
+async def _retire(
+    bot: Bot, store: ReportStore, config: SummaryConfig, chat_id: int, folder: Folder
+) -> None:
+    """Папку сменила другая: карточку убираем, «Сводку» подписываем как устаревшую."""
     await _remove_message(bot, chat_id, folder.card_message_id)
-    await _strip_buttons(bot, chat_id, folder.summary_message_id)
+    await _outdate_summary(bot, store, config, chat_id, folder)
 
 
 async def _remove_message(bot: Bot, chat_id: int, message_id: int | None) -> None:
@@ -347,7 +382,7 @@ async def on_folder(
             await callback.answer(OLD_CARD, show_alert=True)
             return
         if action is FolderAction.RESET:
-            await _reset(callback, message, bot, store, folder)
+            await _reset(callback, message, bot=bot, store=store, config=config, folder=folder)
         else:
             await _send_summary(
                 callback, message, bot=bot, store=store, config=config, folder=folder
@@ -387,12 +422,17 @@ async def _send_summary(
 
 
 async def _reset(
-    callback: CallbackQuery, message: Message, bot: Bot, store: ReportStore, folder: Folder
+    callback: CallbackQuery,
+    message: Message,
+    *,
+    bot: Bot,
+    store: ReportStore,
+    config: SummaryConfig,
+    folder: Folder,
 ) -> None:
     """Очищает папку. «Блюда» оставляем: меню от месяца к месяцу то же."""
-    await _retire(bot, message.chat.id, folder)
+    await _retire(bot, store, config, message.chat.id, folder)
     store.save_folder(message.chat.id, folder.successor(store.next_id()))
-    _forget_summary(store, message.chat.id)
     await message.answer(RESET_TEXT)
     await callback.answer()
 

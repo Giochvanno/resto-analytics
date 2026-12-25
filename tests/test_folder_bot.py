@@ -20,7 +20,7 @@ from openpyxl import load_workbook
 from resto_analytics.bot.app import create_dispatcher
 from resto_analytics.bot.cashbox_views import INCOMES_NOT_NEEDED
 from resto_analytics.bot.folder import FileRole
-from resto_analytics.bot.folder_views import RESET_TEXT
+from resto_analytics.bot.folder_views import OUTDATED_NOTE, RESET_TEXT, outdated
 from resto_analytics.bot.handlers import (
     EXPIRED,
     NO_REPORT_YET,
@@ -174,7 +174,7 @@ def test_a_batch_shows_one_card() -> None:
 
 def test_summary(summarised: FolderBot) -> None:
     text = summarised.last_text()
-    assert text.startswith("📊 Кафе · Ноябрь 2026\n\n📊 Продажи — из «Отчета по блюдам»\n")
+    assert text.startswith("🧾 Сводка · Кафе · Ноябрь 2026\n\n📊 Продажи — из «Отчета по блюдам»\n")
     assert "💰 Деньги — из «Отчета по кассе»" in text
     assert "Реально пришло 400 тыс · ушло 190 тыс · итог +210 тыс" in text
     assert "Больше всего ушло: Зарплата 90 тыс" in text  # статьи точные: «Расходы» в папке
@@ -226,11 +226,26 @@ def test_new_file_makes_the_summary_outdated(summarised: FolderBot) -> None:
     env = summarised
     old_button = env.button("💰 Отчет по кассе")
     summary_id = env.store.get_folder(CHAT.id).summary_message_id  # type: ignore[union-attr]
+    summary_text = env.screens()[-1].text
     env.send(CASH)
-    stripped = [r.message_id for r in env.session.sent(EditMessageReplyMarkup)]
-    assert summary_id in stripped  # у устаревшей «Сводки» сняли кнопки
+    marked = [r for r in env.session.sent(EditMessageText) if r.message_id == summary_id]
+    assert len(marked) == 1  # устаревшую «Сводку» подписали и сняли с неё кнопки
+    assert marked[0].text == outdated(summary_text)
+    assert plain(marked[0].text).endswith(f"\n\n{OUTDATED_NOTE}")
+    assert marked[0].reply_markup.inline_keyboard == []  # type: ignore[union-attr]
     env.press(old_button)
     assert env.alert().text == SUMMARY_OUTDATED
+    env.send(DISHES)  # второй файл подряд: подписывать уже нечего
+    assert len([r for r in env.session.sent(EditMessageText) if r.message_id == summary_id]) == 1
+
+
+def test_summary_without_snapshot_just_loses_buttons(summarised: FolderBot) -> None:
+    env = summarised
+    summary_id = env.store.get_folder(CHAT.id).summary_message_id  # type: ignore[union-attr]
+    env.session.files["iiko"] = make_iiko_xlsx(SAMPLE_LINES)  # отчёт iiko сменил «Сводку» в памяти
+    run(feed(env.dp, env.bot, document_update("iiko", "Отчет о продажах.xlsx")))
+    env.send(CASH)
+    assert summary_id in [r.message_id for r in env.session.sent(EditMessageReplyMarkup)]
 
 
 def test_another_month_opens_a_new_folder(summarised: FolderBot) -> None:

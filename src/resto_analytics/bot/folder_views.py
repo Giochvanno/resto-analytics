@@ -140,7 +140,7 @@ def folder_summary_view(
     cash: CashboxSummary | None,
     report_id: int,
 ) -> View:
-    lines = [f"<b>📊 {summary_title(report)}</b>"]
+    lines = [f"<b>🧾 Сводка · {summary_title(report)}</b>"]
     lines += _sales_block(sales)
     lines += _cash_block(cash)
     lines += _check_block(report, sales, cash)
@@ -236,6 +236,14 @@ def _summary_keyboard(
     kb.button(text="📎 Excel", callback_data=FolderNav(action=FolderAction.EXCEL, ref=report_id))
     kb.adjust(2)
     return kb.as_markup()
+
+
+OUTDATED_NOTE = "⏳ Устарела: папка изменилась. Свежая — по кнопке «Сводка» на карточке папки."
+
+
+def outdated(summary_text: str) -> str:
+    """Текст «Сводки», которую сменили новые файлы: та же, но с пометкой внизу."""
+    return f"{summary_text}\n\n<i>{OUTDATED_NOTE}</i>"
 
 
 def back_to_summary(report_id: int) -> FolderNav:

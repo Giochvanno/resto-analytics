@@ -139,7 +139,7 @@ def test_card_escapes_file_names() -> None:
 def test_summary_of_a_full_folder() -> None:
     view_text = summary_text(folder_with(*FileRole))
     assert view_text == (
-        "📊 Кафе · Ноябрь 2026\n"
+        "🧾 Сводка · Кафе · Ноябрь 2026\n"
         "\n"
         "📊 Продажи — из «Отчета по блюдам»\n"
         "Выручка 346 тыс · доход 254 тыс · коэффициент 3,78\n"
@@ -176,7 +176,7 @@ def test_summary_with_cash_only() -> None:
 
 def test_summary_with_dishes_only() -> None:
     text = summary_text(folder_with(FileRole.DISHES, restaurant=""))
-    assert text.startswith("📊 период появится с «Отчетом по кассе»\n")
+    assert text.startswith("🧾 Сводка · период появится с «Отчетом по кассе»\n")
     assert "Без «Блюд» — без категорий, бара и кухни." in text
     assert "Нет «Отчета по кассе» — деньги и период появятся с ним." in text
 
