@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import io
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 
 import pytest
 from aiogram.methods import (
@@ -29,11 +32,14 @@ from resto_analytics.bot.handlers import (
     SUMMARY_OUTDATED,
 )
 from resto_analytics.bot.queue import ChatQueue, Debouncer
-from resto_analytics.bot.store import InMemoryReportStore
+from resto_analytics.bot.sqlite_store import SqliteReportStore
+from resto_analytics.bot.store import InMemoryReportStore, ReportStore
 from resto_analytics.bot.views import HELP_TEXT, TO_SUMMARY
 from resto_analytics.config import SummaryConfig
 from tests.factories import (
+    ALISA_DISHES,
     SAMPLE_LINES,
+    AlisaDish,
     make_alisa_cash_details_xlsx,
     make_alisa_cashbox_xlsx,
     make_alisa_menu_xlsx,
@@ -57,6 +63,8 @@ EXPENSES = (make_alisa_cash_details_xlsx(), "cashbox_expences_report_2026-12-23.
 INCOMES = (make_alisa_cash_details_xlsx("Приходы"), "cashbox_incomes_report_2026-12-23.xlsx")
 MENU = (make_alisa_menu_xlsx(), "courses_report_2026-12-23 (1).xlsx")
 DISHES = (make_alisa_sales_xlsx(), "courses_report_2026-12-23.xlsx")
+CASH_AGAIN = (make_alisa_cashbox_xlsx(broken=False), "cashbox_report_2026-12-24.xlsx")
+"""Та же касса, выгруженная ещё раз: данные те же, файл другой."""
 DECEMBER = (
     make_alisa_cashbox_xlsx(title="Отчет по кассе от: 01 декабря 2026 до: 31 декабря 2026"),
     "cashbox_report_2027-01-02.xlsx",
@@ -64,10 +72,16 @@ DECEMBER = (
 
 
 class FolderBot:
-    def __init__(self, *, restaurant: str = "Кафе", card_delay: float | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        restaurant: str = "Кафе",
+        card_delay: float | None = None,
+        store: ReportStore | None = None,
+    ) -> None:
         self.session = FakeSession()
         self.bot = make_bot(self.session)
-        self.store = InMemoryReportStore()
+        self.store = store if store is not None else InMemoryReportStore()
         self.dp = create_dispatcher(
             config=SummaryConfig(),
             allowed_user_ids=frozenset({OWNER.id}),
@@ -227,7 +241,7 @@ def test_new_file_makes_the_summary_outdated(summarised: FolderBot) -> None:
     old_button = env.button("💰 Отчет по кассе")
     summary_id = env.store.get_folder(CHAT.id).summary_message_id  # type: ignore[union-attr]
     summary_text = env.screens()[-1].text
-    env.send(CASH)
+    env.send(CASH_AGAIN)
     marked = [r for r in env.session.sent(EditMessageText) if r.message_id == summary_id]
     assert len(marked) == 1  # устаревшую «Сводку» подписали и сняли с неё кнопки
     assert marked[0].text == outdated(summary_text)
@@ -235,7 +249,7 @@ def test_new_file_makes_the_summary_outdated(summarised: FolderBot) -> None:
     assert marked[0].reply_markup.inline_keyboard == []  # type: ignore[union-attr]
     env.press(old_button)
     assert env.alert().text == SUMMARY_OUTDATED
-    env.send(DISHES)  # второй файл подряд: подписывать уже нечего
+    env.send((make_alisa_sales_xlsx(broken=False), "courses_again.xlsx"))  # подписывать нечего
     assert len([r for r in env.session.sent(EditMessageText) if r.message_id == summary_id]) == 1
 
 
@@ -244,7 +258,7 @@ def test_summary_without_snapshot_just_loses_buttons(summarised: FolderBot) -> N
     summary_id = env.store.get_folder(CHAT.id).summary_message_id  # type: ignore[union-attr]
     env.session.files["iiko"] = make_iiko_xlsx(SAMPLE_LINES)  # отчёт iiko сменил «Сводку» в памяти
     run(feed(env.dp, env.bot, document_update("iiko", "Отчет о продажах.xlsx")))
-    env.send(CASH)
+    env.send(CASH_AGAIN)
     assert summary_id in [r.message_id for r in env.session.sent(EditMessageReplyMarkup)]
 
 
@@ -341,3 +355,42 @@ def test_delayed_card_failure_is_logged(caplog: pytest.LogCaptureFixture) -> Non
 
     run(main())
     assert "delayed action failed" in caplog.text
+
+
+def test_the_same_file_again_changes_nothing(summarised: FolderBot) -> None:
+    env = summarised
+    cards_before = len(env.cards())
+    cash_button = env.button("💰 Отчет по кассе")
+    env.send(CASH)
+    assert env.last_text() == f"📄 {CASH[1]} — этот файл уже лежит в папке, ничего не менял."
+    assert len(env.cards()) == cards_before  # карточка та же
+    env.press(cash_button)  # и «Сводка» не устарела
+    assert env.last_text().startswith("💰 Касса · Ноябрь 2026")
+
+
+def test_card_warns_when_reports_do_not_match(env: FolderBot) -> None:
+    other = make_alisa_sales_xlsx([*ALISA_DISHES, AlisaDish("Пицца", 10, 50_000, 15_000)])
+    env.send(CASH, (other, "courses_report_other.xlsx"))
+    assert (
+        "⚠️ Продажи в «Отчете по блюдам» (396 тыс) и в «Отчете по кассе» (346 тыс) не сходятся — "
+        "похоже, отчёты за разные периоды или из разных заведений. "
+        "Пришлите верный файл — он заменит этот."
+    ) in env.cards()[-1]
+    env.send(DISHES)  # верный отчёт заменил чужой
+    assert "⚠️" not in env.cards()[-1]
+
+
+def test_reset_deletes_the_files_from_the_database(tmp_path: Path) -> None:
+    store = SqliteReportStore(tmp_path / "resto.db", SummaryConfig())
+    env = FolderBot(store=store)
+    env.send(CASH, MENU, DISHES)
+    old = store.get_folder(CHAT.id)
+    assert old is not None
+    env.press(env.button("🗑 Начать заново"))
+    with closing(sqlite3.connect(tmp_path / "resto.db")) as db:
+        assert db.execute(
+            "SELECT count(*) FROM folder_files WHERE folder_id = ?", (old.folder_id,)
+        ).fetchone() == (0,)
+        roles = db.execute("SELECT role FROM folder_files").fetchall()
+    assert roles == [("menu",)]  # «Блюда» переехали в новую папку
+    store.close()

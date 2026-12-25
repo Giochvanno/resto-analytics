@@ -274,3 +274,19 @@ def test_buttons_work_after_a_restart(tmp_path: Path) -> None:
     run(feed(dp, bot, callback_update(card_summary)))  # type: ignore[arg-type]
     assert plain(session.sent(SendMessage)[-1].text).startswith("🧾 Сводка · Кафе · Ноябрь 2026")
     assert session.sent(AnswerCallbackQuery)[-1].text is None  # без «отчёт уже не в памяти»
+
+
+def test_discarded_folder_is_deleted_but_not_the_current_one(tmp_path: Path) -> None:
+    store = reopen(tmp_path / "resto.db")
+    cleared = full_folder(store.next_id())
+    store.save_folder(1, cleared)
+    store.discard_folder(1, cleared.folder_id)  # текущую не стираем
+    assert store.get_folder(1) == cleared
+    store.save_folder(1, cleared.successor(store.next_id()))
+    store.discard_folder(1, cleared.folder_id)
+    store.close()
+    with closing(sqlite3.connect(tmp_path / "resto.db")) as db:
+        assert db.execute(
+            "SELECT count(*) FROM folders WHERE folder_id = ?", (cleared.folder_id,)
+        ).fetchone() == (0,)
+        assert db.execute("SELECT role FROM folder_files").fetchall() == [("menu",)]

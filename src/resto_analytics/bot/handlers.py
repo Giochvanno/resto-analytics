@@ -7,6 +7,7 @@ import io
 import logging
 import time
 from dataclasses import replace
+from html import escape
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNetworkError
@@ -40,6 +41,7 @@ from resto_analytics.bot.folder import (
     role_of,
 )
 from resto_analytics.bot.folder_views import (
+    ALREADY_THERE,
     INCOMES_REASON,
     RESET_TEXT,
     FolderAction,
@@ -281,6 +283,10 @@ async def _to_folder(
             return
         folder = folder.with_skipped(SkippedFile(name, "Приходы", INCOMES_REASON))
     else:
+        same = folder.file(role) if folder is not None else None
+        if same is not None and same.data == data:  # тот же файл ещё раз — папка не меняется
+            await message.answer(ALREADY_THERE.format(name=escape(name)))
+            return
         if folder is None:
             folder = Folder(store.next_id(), restaurant)
         elif not folder.fits(period_of(document)):  # другой период — новая папка
@@ -290,7 +296,7 @@ async def _to_folder(
     folder = await _outdate_summary(bot, store, config, chat_id, folder)
     store.save_folder(chat_id, folder)
     logger.info("bot folder: chat=%s file=%s files=%d", chat_id, role, len(folder.files))
-    await cards.run(chat_id, lambda: _post_card(bot, store, chat_id))
+    await cards.run(chat_id, lambda: _post_card(bot, store, config, chat_id))
 
 
 async def _outdate_summary(
@@ -326,12 +332,12 @@ async def _outdate_summary(
     return replace(folder, summary_message_id=None)
 
 
-async def _post_card(bot: Bot, store: ReportStore, chat_id: int) -> None:
+async def _post_card(bot: Bot, store: ReportStore, config: SummaryConfig, chat_id: int) -> None:
     """Новая карточка — вниз чата, прежнюю убираем."""
     folder = store.get_folder(chat_id)
     if folder is None:
         return
-    view = folder_card_view(folder)
+    view = folder_card_view(folder, warning=build_folder_report(folder, config).mismatch)
     sent = await bot.send_message(chat_id, view.text, reply_markup=view.keyboard)
     await _remove_message(bot, chat_id, folder.card_message_id)
     store.save_folder(chat_id, replace(folder, card_message_id=sent.message_id))
@@ -430,9 +436,10 @@ async def _reset(
     config: SummaryConfig,
     folder: Folder,
 ) -> None:
-    """Очищает папку. «Блюда» оставляем: меню от месяца к месяцу то же."""
+    """Очищает папку и стирает её файлы. «Блюда» переезжают: меню от месяца к месяцу то же."""
     await _retire(bot, store, config, message.chat.id, folder)
-    store.save_folder(message.chat.id, folder.successor(store.next_id()))
+    store.save_folder(message.chat.id, folder.successor(store.next_id()))  # «Блюда» — сюда
+    store.discard_folder(message.chat.id, folder.folder_id)
     await message.answer(RESET_TEXT)
     await callback.answer()
 

@@ -5,8 +5,9 @@
 и под каждую цифру отчёта не нужна своя колонка. Разобранное держим в памяти, чтобы
 не разбирать файл на каждое нажатие кнопки.
 
-Старые папки не удаляются: когда начинается новый месяц или папку очищают, прежняя
-остаётся в базе — задел под историю и сравнение с прошлым месяцем.
+Папки прошлых месяцев не удаляются: когда начинается новый месяц, прежняя папка
+остаётся в базе — задел под историю и сравнение с прошлым месяцем. А очищенная кнопкой
+«Начать заново» стирается: в ней обычно то, что прислали по ошибке.
 """
 
 from __future__ import annotations
@@ -239,6 +240,21 @@ class SqliteReportStore:
             self._db.execute("ROLLBACK")
             raise
         self._folders[chat_id] = folder
+
+    def discard_folder(self, chat_id: int, folder_id: int) -> None:
+        current = self.get_folder(chat_id)
+        if current is not None and current.folder_id == folder_id:
+            return  # текущую папку не стираем
+        self._db.execute("BEGIN")
+        try:
+            self._db.execute("DELETE FROM folder_files WHERE folder_id = ?", (folder_id,))
+            self._db.execute(
+                "DELETE FROM folders WHERE folder_id = ? AND chat_id = ?", (folder_id, chat_id)
+            )
+            self._db.execute("COMMIT")
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
 
     def _save_files(self, folder: Folder, previous: Folder | None) -> None:
         kept = [f.role.value for f in folder.files]

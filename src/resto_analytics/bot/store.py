@@ -59,6 +59,11 @@ class ReportStore(Protocol):
 
     def save_folder(self, chat_id: int, folder: Folder) -> None: ...
 
+    def discard_folder(self, chat_id: int, folder_id: int) -> None:
+        """Стирает очищенную папку («Начать заново»): её файлы больше не нужны.
+        Текущую папку чата не трогает. Папки прошлых месяцев так не стираются."""
+        ...
+
     def update(self, chat_id: int, stored: StoredReport) -> None:
         """Меняет настройки уже сохранённой загрузки (номер тот же)."""
         ...
@@ -112,6 +117,9 @@ class InMemoryReportStore:
 
     def save_folder(self, chat_id: int, folder: Folder) -> None:
         _put_limited(self._folders, chat_id, folder, self._max)
+
+    def discard_folder(self, chat_id: int, folder_id: int) -> None:
+        """В памяти лежит только текущая папка — стирать нечего."""
 
     def __len__(self) -> int:
         return len(self._items)

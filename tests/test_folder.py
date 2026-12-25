@@ -160,8 +160,9 @@ def test_reports_of_different_periods_are_flagged() -> None:
     assert report.sales.meta.date_from is None  # чужой период не подставляем
     assert report.notes == (
         "Продажи в «Отчете по блюдам» (396 тыс) и в «Отчете по кассе» (346 тыс) не сходятся — "
-        "похоже, отчёты за разные периоды.",
+        "похоже, отчёты за разные периоды или из разных заведений.",
     )
+    assert report.mismatch == report.notes[0]
 
 
 def test_many_dishes_not_in_menu_are_counted() -> None:

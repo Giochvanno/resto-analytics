@@ -165,6 +165,9 @@ class FolderReport:
     """«Расходы» того же периода, что и касса."""
     notes: tuple[str, ...] = ()
     """Что сказать о папке в целом: отчёты за разные периоды, блюда не из меню."""
+    mismatch: str = ""
+    """Отчёты в папке не сходятся друг с другом — похоже, один из них не отсюда.
+    Это стоит показать сразу в карточке, а не ждать «Сводки»."""
 
     @property
     def meta(self) -> ReportMeta | None:
@@ -187,6 +190,7 @@ def build_folder_report(folder: Folder, config: SummaryConfig) -> FolderReport:
         details = None
 
     notes: list[str] = []
+    mismatch = ""
     if sales is not None:
         if menu is not None and needs_menu(sales):
             sold = {fold_name(line.item) for line in sales.lines}
@@ -204,10 +208,12 @@ def build_folder_report(folder: Folder, config: SummaryConfig) -> FolderReport:
                     "«Нет в меню»; если блюда новые, пришлите свежую выгрузку «Блюда»."
                 )
         if cash is not None:
-            sales, note = _with_cash_period(sales, cash, config)
-            if note:
-                notes.append(note)
-    return FolderReport(folder.folder_id, folder.restaurant, sales, cash, details, tuple(notes))
+            sales, mismatch = _with_cash_period(sales, cash, config)
+            if mismatch:
+                notes.append(mismatch)
+    return FolderReport(
+        folder.folder_id, folder.restaurant, sales, cash, details, tuple(notes), mismatch
+    )
 
 
 MAX_NAMES = 3
@@ -236,7 +242,8 @@ def _with_cash_period(
     if abs(dish_sales - box_sales) > 1:
         return sales, (
             f"Продажи в «Отчете по блюдам» ({fmt.money(dish_sales)}) и в «Отчете по кассе» "
-            f"({fmt.money(box_sales)}) не сходятся — похоже, отчёты за разные периоды."
+            f"({fmt.money(box_sales)}) не сходятся — похоже, отчёты за разные периоды "
+            "или из разных заведений."
         )
     meta = replace(sales.meta, date_from=cash.meta.date_from, date_to=cash.meta.date_to)
     return replace(sales, meta=meta), ""

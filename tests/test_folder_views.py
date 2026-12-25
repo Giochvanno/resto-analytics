@@ -217,3 +217,8 @@ def test_overviews_lead_back_to_the_summary() -> None:
     for view in (overview_view(sales, 42, back=back), cashbox_overview_view(cash, 42, back=back)):
         assert buttons(view.keyboard)[TO_SUMMARY] == back.pack()
     assert TO_SUMMARY not in buttons(overview_view(sales, 42).keyboard)
+
+
+def test_card_shows_a_warning() -> None:
+    text = plain(folder_card_view(folder_with(FileRole.CASHBOX), warning="Не сходится <x>.").text)
+    assert "\n\n⚠️ Не сходится <x>. Пришлите верный файл — он заменит этот.\n" in text

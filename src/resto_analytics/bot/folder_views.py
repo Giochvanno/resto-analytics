@@ -86,13 +86,16 @@ def _file_lines(heading: str, rows: list[tuple[str, str]]) -> list[str]:
     return lines
 
 
-def folder_card_view(folder: Folder) -> View:
+def folder_card_view(folder: Folder, *, warning: str = "") -> View:
+    """warning — отчёты в папке не сходятся: показываем сразу, не дожидаясь «Сводки»."""
     lines = [f"<b>📁 {folder_title(folder.restaurant, _period_title(folder))}</b>"]
     reports = [(f.filename, describe(f)) for f in folder.files if ROLES[f.role].report]
     extras = [(f.filename, describe(f)) for f in folder.files if not ROLES[f.role].report]
     lines += _file_lines("Отчёты", reports)
     lines += _file_lines("Дополнения", extras)
     lines += _file_lines("Не нужны", [(s.filename, s.reason) for s in folder.skipped])
+    if warning:
+        lines += ["", f"⚠️ {escape(warning)} Пришлите верный файл — он заменит этот."]
     lines.append("")
     if folder.has_report:
         missing = [f"«{ROLES[role].title}» — {ROLES[role].purpose}" for role in folder.missing]
@@ -120,9 +123,10 @@ def _card_keyboard(folder: Folder) -> InlineKeyboardMarkup:
 
 
 RESET_TEXT = (
-    "🗑 Папка очищена. «Блюда» оставил — меню от месяца к месяцу то же, "
+    "🗑 Папка очищена, её файлы удалены. «Блюда» оставил — меню от месяца к месяцу то же, "
     "присылать его заново не нужно. Присылайте отчёты."
 )
+ALREADY_THERE = "📄 {name} — этот файл уже лежит в папке, ничего не менял."
 
 
 # ---------- «Сводка» ----------
