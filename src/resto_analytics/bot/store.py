@@ -15,6 +15,7 @@ from decimal import Decimal
 from itertools import count
 from typing import Protocol, TypeVar
 
+from resto_analytics.bot.folder import Folder, FolderReport
 from resto_analytics.config import MarginBase
 from resto_analytics.domain.cashbox import CashboxDetails
 from resto_analytics.domain.menu import Menu
@@ -28,8 +29,8 @@ DEFAULT_MAX_CHATS = 100
 class StoredReport:
     report_id: int
     """Номер загрузки: по нему кнопки под старыми сообщениями понимают, что отчёт уже другой."""
-    report: AnyReport
-    """Продажи или движение денег — экран бот выбирает по виду отчёта."""
+    report: AnyReport | FolderReport
+    """Продажи, деньги или снимок папки NEON Alisa — экран бот выбирает по виду отчёта."""
     filename: str
     margin_base: MarginBase
 
@@ -38,10 +39,28 @@ class ReportStore(Protocol):
     def get(self, chat_id: int) -> StoredReport | None: ...
 
     def save(
-        self, chat_id: int, report: AnyReport, filename: str, margin_base: MarginBase
+        self,
+        chat_id: int,
+        report: AnyReport | FolderReport,
+        filename: str,
+        margin_base: MarginBase,
     ) -> StoredReport:
         """Сохраняет новую загрузку и выдаёт ей номер."""
         ...
+
+    def forget(self, chat_id: int) -> None:
+        """Забывает загрузку чата — например, «Сводку», когда папка изменилась."""
+        ...
+
+    def next_id(self) -> int:
+        """Номер для новой папки — из того же счётчика, что и загрузки: не путаются."""
+        ...
+
+    def get_folder(self, chat_id: int) -> Folder | None:
+        """Текущая папка NEON Alisa этого чата."""
+        ...
+
+    def save_folder(self, chat_id: int, folder: Folder) -> None: ...
 
     def update(self, chat_id: int, stored: StoredReport) -> None:
         """Меняет настройки уже сохранённой загрузки (номер тот же)."""
@@ -77,6 +96,7 @@ class InMemoryReportStore:
         self._menus: OrderedDict[int, Menu] = OrderedDict()
         self._details: OrderedDict[int, CashboxDetails] = OrderedDict()
         self._periods: OrderedDict[int, dict[Decimal, tuple[date, date]]] = OrderedDict()
+        self._folders: OrderedDict[int, Folder] = OrderedDict()
         self._max = max_chats
         self._ids = count(1)
 
@@ -87,7 +107,11 @@ class InMemoryReportStore:
         return stored
 
     def save(
-        self, chat_id: int, report: AnyReport, filename: str, margin_base: MarginBase
+        self,
+        chat_id: int,
+        report: AnyReport | FolderReport,
+        filename: str,
+        margin_base: MarginBase,
     ) -> StoredReport:
         stored = StoredReport(next(self._ids), report, filename, margin_base)
         self._items[chat_id] = stored
@@ -99,6 +123,18 @@ class InMemoryReportStore:
     def update(self, chat_id: int, stored: StoredReport) -> None:
         if chat_id in self._items:
             self._items[chat_id] = stored
+
+    def forget(self, chat_id: int) -> None:
+        self._items.pop(chat_id, None)
+
+    def next_id(self) -> int:
+        return next(self._ids)
+
+    def get_folder(self, chat_id: int) -> Folder | None:
+        return self._folders.get(chat_id)
+
+    def save_folder(self, chat_id: int, folder: Folder) -> None:
+        _put_limited(self._folders, chat_id, folder, self._max)
 
     def get_menu(self, chat_id: int) -> Menu | None:
         return self._menus.get(chat_id)
