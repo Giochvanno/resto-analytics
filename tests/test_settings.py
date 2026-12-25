@@ -75,3 +75,9 @@ def test_bot_token_is_hidden_in_repr(clean_env: Path, monkeypatch: pytest.Monkey
     assert "SECRET" not in repr(settings)
     assert settings.bot_token is not None
     assert settings.bot_token.get_secret_value() == "42:SECRET"
+
+
+def test_bot_db_path(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert AppSettings().bot_db_path == Path("data/resto.db")
+    monkeypatch.setenv("RESTO_BOT_DB", "  ")
+    assert AppSettings().bot_db_path is None

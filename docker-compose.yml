@@ -12,6 +12,7 @@ services:
     restart: unless-stopped
     volumes:
       - ./config:/app/config:ro   # поменяли группы в summary.toml — перезапустите бота
+      - ./data:/app/data          # база бота (RESTO_BOT_DB): папки переживают перезапуск
     healthcheck:
       disable: true               # у бота нет HTTP, проверка /health из Dockerfile к нему не относится
 

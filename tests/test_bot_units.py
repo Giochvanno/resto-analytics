@@ -1,14 +1,22 @@
 import asyncio
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from aiogram.enums import ParseMode
 from pydantic import SecretStr
 
 from resto_analytics.bot import format as fmt
-from resto_analytics.bot.app import BotConfigError, check_settings, create_bot, setup_warning
+from resto_analytics.bot.app import (
+    BotConfigError,
+    check_settings,
+    create_bot,
+    create_store,
+    setup_warning,
+)
 from resto_analytics.bot.queue import ChatQueue
+from resto_analytics.bot.sqlite_store import SqliteReportStore
 from resto_analytics.bot.store import InMemoryReportStore
 from resto_analytics.bot.views import (
     MAX_GROUPS_ON_SCREEN,
@@ -256,3 +264,11 @@ def test_many_groups_fit_one_message() -> None:
     assert len(group_buttons) == MAX_GROUPS_ON_SCREEN
     assert "…и ещё 10 — в Excel" in view.text
     assert len(view.text) < 4096
+
+
+def test_store_is_sqlite_unless_turned_off(tmp_path: Path) -> None:
+    sqlite = create_store(AppSettings(bot_db=str(tmp_path / "bot.db")), SummaryConfig())
+    assert isinstance(sqlite, SqliteReportStore)
+    sqlite.close()
+    assert (tmp_path / "bot.db").exists()
+    assert isinstance(create_store(AppSettings(bot_db=""), SummaryConfig()), InMemoryReportStore)

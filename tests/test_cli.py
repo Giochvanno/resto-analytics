@@ -7,6 +7,7 @@ from aiogram.methods import GetMe
 from openpyxl import load_workbook
 
 from resto_analytics import __version__
+from resto_analytics.bot.sqlite_store import DatabaseError
 from resto_analytics.cli import EXIT_BAD_INPUT, EXIT_NETWORK, EXIT_OK, EXIT_USAGE, main
 from resto_analytics.settings import AppSettings
 
@@ -175,3 +176,12 @@ def test_bot_stopped_with_ctrl_c(
     bot_env.setattr("resto_analytics.bot.app.run_polling", _failing_polling(KeyboardInterrupt()))
     assert main(["bot"]) == EXIT_OK
     assert "Бот остановлен" in capsys.readouterr().err
+
+
+def test_bot_with_a_database_from_a_newer_bot(
+    bot_env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    error = DatabaseError("База сделана более новой версией бота")
+    bot_env.setattr("resto_analytics.bot.app.run_polling", _failing_polling(error))
+    assert main(["bot"]) == EXIT_USAGE
+    assert "более новой версией бота" in capsys.readouterr().err

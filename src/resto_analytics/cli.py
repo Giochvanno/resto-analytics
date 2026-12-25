@@ -324,6 +324,7 @@ def _bot() -> int:
     )
 
     from resto_analytics.bot import app as bot_app  # noqa: PLC0415
+    from resto_analytics.bot.sqlite_store import DatabaseError  # noqa: PLC0415
     from resto_analytics.settings import AppSettings  # noqa: PLC0415
 
     settings = AppSettings()
@@ -346,6 +347,9 @@ def _bot() -> int:
     except TelegramNetworkError as exc:
         print(f"Ошибка: {NO_TELEGRAM.format(error=exc)}", file=sys.stderr)
         return EXIT_NETWORK
+    except DatabaseError as exc:
+        print(f"Ошибка: {exc}", file=sys.stderr)
+        return EXIT_USAGE
     except KeyboardInterrupt:
         print("Бот остановлен.", file=sys.stderr)
     return EXIT_OK

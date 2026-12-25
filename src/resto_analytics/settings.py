@@ -24,6 +24,8 @@ class AppSettings(BaseSettings):
     bot_restaurant: str = ""
     """Название заведения для папок NEON Alisa: в выгрузках Алисы его нет.
     Держите его в .env, а не в коде — репозиторий публичный."""
+    bot_db: str = "data/resto.db"
+    """Файл SQLite с папками и последними отчётами. Пусто — всё в памяти до перезапуска."""
 
     @field_validator("bot_allowed_users")
     @classmethod
@@ -32,6 +34,10 @@ class AppSettings(BaseSettings):
         if bad:
             raise ValueError(f"Telegram ID должны быть числами, а не: {', '.join(bad)}")
         return value
+
+    @property
+    def bot_db_path(self) -> Path | None:
+        return Path(self.bot_db.strip()) if self.bot_db.strip() else None
 
     @property
     def max_upload_bytes(self) -> int:
