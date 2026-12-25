@@ -39,8 +39,10 @@ class ReportStore(Protocol):
         report: AnyReport | FolderReport,
         filename: str,
         margin_base: MarginBase,
+        data: bytes = b"",
     ) -> StoredReport:
-        """Сохраняет новую загрузку и выдаёт ей номер."""
+        """Сохраняет новую загрузку и выдаёт ей номер. data — исходный файл: по нему
+        хранилище в базе восстановит отчёт после перезапуска."""
         ...
 
     def forget(self, chat_id: int) -> None:
@@ -85,6 +87,7 @@ class InMemoryReportStore:
         report: AnyReport | FolderReport,
         filename: str,
         margin_base: MarginBase,
+        data: bytes = b"",  # noqa: ARG002 — в памяти исходник не нужен
     ) -> StoredReport:
         stored = StoredReport(next(self._ids), report, filename, margin_base)
         self._items[chat_id] = stored
@@ -94,7 +97,8 @@ class InMemoryReportStore:
         return stored
 
     def update(self, chat_id: int, stored: StoredReport) -> None:
-        if chat_id in self._items:
+        current = self._items.get(chat_id)
+        if current is not None and current.report_id == stored.report_id:
             self._items[chat_id] = stored
 
     def forget(self, chat_id: int) -> None:

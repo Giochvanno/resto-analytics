@@ -191,7 +191,7 @@ async def on_document(
     previous = store.get(message.chat.id)
     base = previous.margin_base if previous else config.margin_base
     assert isinstance(report, SalesReport | CashFlowReport)  # остальное — файлы папки
-    stored = store.save(message.chat.id, report, name, base)
+    stored = store.save(message.chat.id, report, name, base, data=data)
     elapsed = (time.perf_counter() - started) * 1000
     if isinstance(report, CashFlowReport):
         cash = build_cashflow_summary(report, config)
