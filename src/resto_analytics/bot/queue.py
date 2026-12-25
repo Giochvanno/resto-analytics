@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -15,6 +16,8 @@ from typing import Any
 
 from aiogram import BaseMiddleware
 from aiogram.types import Message, TelegramObject
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -63,3 +66,45 @@ class FileQueueMiddleware(BaseMiddleware):
             return await handler(event, data)
         async with self._queue.turn(event.chat.id):
             return await handler(event, data)
+
+
+class Debouncer:
+    """Откладывает действие, пока файлы пачки не перестанут приходить.
+
+    Пачка — это несколько сообщений подряд. Карточку папки показываем один раз, после
+    последнего файла, а не после каждого: так в чате не мелькают пять карточек подряд.
+    delay=None — без задержки (в тестах и там, где ждать некогда).
+    """
+
+    def __init__(self, queue: ChatQueue, delay: float | None) -> None:
+        self._queue = queue
+        self._delay = delay
+        self._latest: dict[int, object] = {}
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    async def run(self, chat_id: int, action: Callable[[], Awaitable[None]]) -> None:
+        """Вызывать внутри очереди чата: без задержки действие идёт сразу, в той же очереди."""
+        if self._delay is None:
+            await action()
+            return
+        token = object()
+        self._latest[chat_id] = token
+        task = asyncio.create_task(self._later(chat_id, token, action))
+        self._tasks.add(task)  # иначе задачу может собрать сборщик мусора
+        task.add_done_callback(self._tasks.discard)
+
+    async def _later(
+        self, chat_id: int, token: object, action: Callable[[], Awaitable[None]]
+    ) -> None:
+        assert self._delay is not None
+        await asyncio.sleep(self._delay)
+        if self._latest.get(chat_id) is not token:
+            return  # пришёл ещё файл — покажет его действие
+        async with self._queue.turn(chat_id):  # дождаться файлов, что ещё разбираются
+            if self._latest.get(chat_id) is not token:
+                return
+            del self._latest[chat_id]
+            try:
+                await action()
+            except Exception:  # вне обработчика aiogram: ошибку никто, кроме нас, не запишет
+                logger.exception("delayed action failed for chat %s", chat_id)

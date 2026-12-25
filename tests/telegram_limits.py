@@ -94,6 +94,10 @@ def callback_datas(markup: object) -> list[str]:
     return [b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data]
 
 
+LAST = ("fold:r:",)
+"""Кнопки, которые всё стирают («Начать заново»): нажимаем их последними."""
+
+
 def press_everything(dp: Dispatcher, bot: Bot, session: FakeSession) -> int:
     """Нажимает каждую кнопку, до которой можно добраться. Возвращает число нажатий."""
     pending = deque(
@@ -106,6 +110,9 @@ def press_everything(dp: Dispatcher, bot: Bot, session: FakeSession) -> int:
     while pending:
         data = pending.popleft()
         if data in pressed:
+            continue
+        if data.startswith(LAST) and any(not d.startswith(LAST) for d in pending):
+            pending.append(data)
             continue
         pressed.add(data)
         before = len(session.requests)

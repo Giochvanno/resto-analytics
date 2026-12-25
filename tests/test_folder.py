@@ -129,6 +129,7 @@ def test_next_period_keeps_the_menu(full: Folder) -> None:
 def test_report_of_a_full_folder(full: Folder) -> None:
     report = build_folder_report(full, CONFIG)
     assert report.notes == (
+        "В «Блюдах» одно название в разных категориях: соус сырный — беру первую категорию.",
         "В «Блюдах» нет: Подарочный сертификат. Их продажи — в группе «Нет в меню»; "
         "если блюда новые, пришлите свежую выгрузку «Блюда».",
     )
@@ -167,7 +168,7 @@ def test_many_dishes_not_in_menu_are_counted() -> None:
     new = [AlisaDish(f"Новое {n}", 1, 1_000, 300) for n in range(4)]
     dishes = make_alisa_sales_xlsx([*ALISA_DISHES, *new])
     report = build_folder_report(put(put(Folder(1), dishes), make_alisa_menu_xlsx()), CONFIG)
-    assert report.notes[0].startswith(
+    assert report.notes[1].startswith(
         "В «Блюдах» нет: Подарочный сертификат, Новое 0, Новое 1 и ещё 2."
     )
 

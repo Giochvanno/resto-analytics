@@ -8,8 +8,10 @@ FakeSession подменяет сетевой слой aiogram: бот «отп�
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncGenerator, Coroutine
 from datetime import UTC, datetime
+from html import unescape
 from itertools import count
 from typing import Any, TypeVar
 
@@ -18,7 +20,14 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.base import BaseSession
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.methods import EditMessageText, GetFile, SendDocument, SendMessage, TelegramMethod
+from aiogram.methods import (
+    DeleteMessage,
+    EditMessageText,
+    GetFile,
+    SendDocument,
+    SendMessage,
+    TelegramMethod,
+)
 from aiogram.types import (
     CallbackQuery,
     Chat,
@@ -49,6 +58,8 @@ class FakeSession(BaseSession):
         self.edit_error: str | None = None
         self.download_errors: list[Exception] = []
         """Ошибки скачивания по очереди: каждая попытка забирает первую."""
+        self.delete_error: str | None = None
+        """Как ответит Telegram на удаление: старше 48 часов сообщения не удаляются."""
 
     async def make_request(
         self,
@@ -65,6 +76,8 @@ class FakeSession(BaseSession):
             )
         if isinstance(method, EditMessageText) and self.edit_error:
             raise TelegramBadRequest(method=method, message=self.edit_error)
+        if isinstance(method, DeleteMessage) and self.delete_error:
+            raise TelegramBadRequest(method=method, message=self.delete_error)
         if isinstance(method, SendMessage | SendDocument):
             return Message(message_id=next(_ids), date=NOW, chat=CHAT, from_user=BOT_USER)
         return True
@@ -157,3 +170,8 @@ def callback_update(data: str, user: User = OWNER, *, inaccessible: bool = False
             id=str(next(_ids)), from_user=user, chat_instance="ci", data=data, message=message
         ),
     )
+
+
+def plain(html_text: str) -> str:
+    """Текст сообщения без HTML-разметки — как его видит человек."""
+    return unescape(re.sub(r"<[^>]+>", "", html_text))

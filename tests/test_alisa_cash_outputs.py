@@ -3,36 +3,24 @@ CLI, API и Excel."""
 
 from __future__ import annotations
 
-import asyncio
 import io
 import json
 import re
 from collections.abc import Iterator
-from decimal import Decimal
 from html import unescape
 from pathlib import Path
 
 import pytest
-from aiogram import Bot, Dispatcher
-from aiogram.methods import EditMessageText, SendDocument, SendMessage
-from aiogram.types import Update
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
-from resto_analytics.bot.app import create_dispatcher
 from resto_analytics.bot.cashbox_views import (
-    INCOMES_NOT_NEEDED,
     BoxAction,
-    BoxNav,
     cashbox_overview_view,
     cashbox_view_for,
-    details_saved_text,
     expenses_view,
 )
-from resto_analytics.bot.store import InMemoryReportStore
-from resto_analytics.bot.views import HELP_TEXT
 from resto_analytics.cli import EXIT_BAD_INPUT, EXIT_OK, main
-from resto_analytics.config import SummaryConfig
 from resto_analytics.domain.cashbox import CashboxDetails, CashboxReport
 from resto_analytics.export.cashbox_excel import cashbox_filename, write_cashbox_xlsx
 from resto_analytics.parsing import parse_report
@@ -53,18 +41,6 @@ from resto_analytics.web.app import create_app
 from tests.factories import (
     make_alisa_cash_details_xlsx,
     make_alisa_cashbox_xlsx,
-    make_alisa_menu_xlsx,
-    make_alisa_sales_xlsx,
-)
-from tests.telegram_fakes import (
-    CHAT,
-    OWNER,
-    FakeSession,
-    callback_update,
-    document_update,
-    feed,
-    make_bot,
-    run,
 )
 
 CASHBOX = make_alisa_cashbox_xlsx()
@@ -126,12 +102,10 @@ def test_overview_without_details() -> None:
     assert buttons(view.keyboard) == ["📤 Куда ушли деньги", "📎 Excel"]
 
 
-def test_overview_with_details_and_matching_dish_report() -> None:
-    text = plain(cashbox_overview_view(summary_of(details=True), 5, dish_report_matches=True).text)
+def test_overview_with_details() -> None:
+    text = plain(cashbox_overview_view(summary_of(details=True), 5).text)
     assert "Больше всего ушло: Зарплата 90 тыс · Поставщик овощей 60 тыс" in text
     assert "Статьи включают" not in text
-    assert "✓ продажи по отделам совпадают с «Отчетом по блюдам»" in text
-    assert "Пришлите «Отчет по блюдам» ещё раз — подпишу его сводку этим периодом." in text
 
 
 def test_overview_with_problems() -> None:
@@ -158,161 +132,7 @@ def test_expenses_screen() -> None:
     assert plain(cashbox_view_for(BoxAction.OVERVIEW, summary_of(), 5).text).startswith("💰")
 
 
-def test_details_saved_text() -> None:
-    d = read_details(DETAILS)
-    assert plain(details_saved_text(d, applied=True)).startswith(
-        "📤 Расходы сохранены (01.11.2026 – 30.11.2026): 4 статьи, 270 тыс."
-    )
-    assert "Пришлите «Отчет по кассе»" in details_saved_text(d, applied=False)
-    assert "инкассация" not in details_saved_text(d, applied=False)
-    explained = plain(details_saved_text(d, applied=True, collection=Decimal(80_000)))
-    assert (
-        "Из них 80 тыс — инкассация (вывезли на счёт, это не расход): реально ушло 190 тыс."
-    ) in explained
-    incomes = parse_report(make_alisa_cash_details_xlsx("Приходы"))
-    assert isinstance(incomes, CashboxDetails)
-    assert details_saved_text(incomes, applied=False) == INCOMES_NOT_NEEDED
-
-
 # ---------- бот целиком ----------
-
-
-class Env:
-    def __init__(self) -> None:
-        self.session = FakeSession()
-        self.store = InMemoryReportStore()
-        self.dp: Dispatcher = create_dispatcher(
-            config=SummaryConfig(),
-            allowed_user_ids=frozenset({OWNER.id}),
-            max_upload_bytes=1024 * 1024,
-            store=self.store,
-        )
-        self.bot: Bot = make_bot(self.session)
-        self._n = 0
-
-    def upload(self, data: bytes) -> None:
-        run(feed(self.dp, self.bot, self._document(data)))
-
-    def upload_batch(self, *files: bytes) -> None:
-        """Как пачка в Telegram: отдельные сообщения, которые бот обрабатывает одновременно."""
-
-        async def batch() -> None:
-            updates = [self._document(data) for data in files]
-            await asyncio.gather(*(feed(self.dp, self.bot, u) for u in updates))
-
-        run(batch())
-
-    def _document(self, data: bytes) -> Update:
-        self._n += 1
-        self.session.files[f"f{self._n}"] = data
-        return document_update(f"f{self._n}", "report.xlsx")
-
-    def press(self, data: str) -> None:
-        run(feed(self.dp, self.bot, callback_update(data)))
-
-    def replies(self) -> list[str]:
-        return [plain(m.text) for m in self.session.sent(SendMessage)]
-
-    @property
-    def report_id(self) -> int:
-        stored = self.store.get(CHAT.id)
-        assert stored is not None
-        return stored.report_id
-
-
-@pytest.fixture
-def env() -> Iterator[Env]:
-    return Env()  # type: ignore[return-value]
-
-
-def test_cash_then_expenses(env: Env) -> None:
-    env.upload(CASHBOX)
-    assert "Статьи включают переводы" in env.replies()[-1]
-    env.upload(DETAILS)
-    saved, overview = env.replies()[-2:]
-    assert saved.startswith("📤 Расходы сохранены")
-    assert "реально ушло 190 тыс" in saved  # как «ушло» в сводке кассы
-    assert "ушло 190 тыс" in overview
-    assert "Зарплата 90 тыс · Поставщик овощей 60 тыс" in overview
-    env.press(BoxNav(action=BoxAction.EXPENSES, report_id=env.report_id).pack())
-    assert plain(env.session.sent(EditMessageText)[-1].text).startswith("Куда ушли деньги")
-    env.press(BoxNav(action=BoxAction.EXCEL, report_id=env.report_id).pack())
-    doc = env.session.sent(SendDocument)[-1]
-    assert doc.document.filename == "Касса_01.11.26-30.11.26.xlsx"
-
-
-def test_expenses_first_then_cash(env: Env) -> None:
-    env.upload(DETAILS)
-    assert "Пришлите «Отчет по кассе»" in env.replies()[-1]
-    env.upload(CASHBOX)
-    assert "Зарплата 90 тыс · Поставщик овощей 60 тыс" in env.replies()[-1]
-
-
-def test_batch_is_handled_in_order(env: Env) -> None:
-    """Пачка из четырёх файлов: каждый раз тот же результат, в порядке отправки."""
-    env.upload_batch(CASHBOX, DETAILS, make_alisa_menu_xlsx(), make_alisa_sales_xlsx())
-    replies = env.replies()
-    assert replies[0].startswith("💰 Касса")
-    assert "Статьи в сводке кассы теперь точные" in replies[1]
-    assert replies[2].startswith("💰 Касса")
-    assert replies[3].startswith("📋 Список блюд сохранён")
-    assert replies[4].startswith("📊 Ноябрь 2026")  # период — из кассы той же пачки
-    assert len(replies) == 5
-    assert not any("Пришлите «Отчет по кассе»" in r for r in replies)
-
-
-def test_incomes_block_is_explained(env: Env) -> None:
-    env.upload(make_alisa_cash_details_xlsx("Приходы", [("Оплата счета", 1)]))
-    assert env.replies() == [INCOMES_NOT_NEEDED]
-
-
-def test_dish_report_gets_period_from_cash(env: Env) -> None:
-    env.upload(make_alisa_menu_xlsx())
-    env.upload(CASHBOX)
-    env.upload(make_alisa_sales_xlsx())
-    overview = env.replies()[-1]
-    assert overview.startswith("📊 Ноябрь 2026")
-    assert "Дат в «Отчете по блюдам»" not in overview
-
-
-def test_cash_after_dish_report_says_it_matches(env: Env) -> None:
-    env.upload(make_alisa_sales_xlsx())
-    env.upload(CASHBOX)
-    assert "✓ продажи по отделам совпадают" in env.replies()[-1]
-
-
-def test_dish_report_with_other_total_keeps_no_period(env: Env) -> None:
-    env.upload(make_alisa_cashbox_xlsx(departments=[("Все отделы", 1)]))
-    env.upload(make_alisa_sales_xlsx())
-    assert env.replies()[-1].startswith("📊 Отчет по блюдам")
-    assert "Дат в «Отчете по блюдам» Алисы нет" in env.replies()[-1]
-
-
-def test_help_explains_alisa_order() -> None:
-    text = plain(HELP_TEXT)
-    assert "NEON Alisa: в каком порядке" in text
-    assert "«Отчет по блюдам» — после кассы" in text
-
-
-def test_cash_buttons_ignore_other_reports(env: Env) -> None:
-    env.upload(make_alisa_sales_xlsx())
-    env.press(BoxNav(action=BoxAction.EXPENSES, report_id=env.report_id).pack())
-    assert not env.session.sent(EditMessageText)
-
-
-def test_store_keeps_details_and_periods() -> None:
-    store = InMemoryReportStore(max_chats=1)
-    d = read_details(DETAILS)
-    store.save_details(1, d)
-    store.save_details(2, d)
-    assert store.get_details(1) is None
-    for month in range(1, 15):
-        store.remember_period(2, month * 1000, (d.meta.date_from, d.meta.date_to))  # type: ignore[arg-type]
-    assert store.period_for(2, 1000) is None  # старые периоды забываются
-    assert store.period_for(2, 14_000) is not None
-
-
-# ---------- Excel ----------
 
 
 def test_excel() -> None:

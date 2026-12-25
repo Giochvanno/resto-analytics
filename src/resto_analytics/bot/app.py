@@ -12,7 +12,7 @@ from aiogram.types import BotCommand
 from resto_analytics.bot.access import AllowListMiddleware
 from resto_analytics.bot.answers import HintAnswerer, QuestionAnswerer
 from resto_analytics.bot.handlers import build_router, on_error
-from resto_analytics.bot.queue import FileQueueMiddleware
+from resto_analytics.bot.queue import ChatQueue, Debouncer, FileQueueMiddleware
 from resto_analytics.bot.store import InMemoryReportStore, ReportStore
 from resto_analytics.config import SummaryConfig, load_config
 from resto_analytics.settings import AppSettings
@@ -23,6 +23,10 @@ COMMANDS = [
     BotCommand(command="start", description="Начать"),
     BotCommand(command="help", description="Как пользоваться"),
 ]
+
+
+CARD_DELAY = 1.0
+"""Секунд ждать после файла, прежде чем показать карточку папки: вдруг это пачка."""
 
 
 class BotConfigError(Exception):
@@ -36,18 +40,27 @@ def create_dispatcher(
     max_upload_bytes: int,
     store: ReportStore | None = None,
     answerer: QuestionAnswerer | None = None,
+    restaurant: str = "",
+    card_delay: float | None = None,
 ) -> Dispatcher:
-    """Dispatcher со всеми обработчиками. Зависимости попадают в обработчики по имени аргумента."""
+    """Dispatcher со всеми обработчиками. Зависимости попадают в обработчики по имени аргумента.
+
+    restaurant — название заведения для папок NEON Alisa (в выгрузках Алисы его нет).
+    card_delay — пауза перед карточкой папки; None — без паузы (тесты).
+    """
+    queue = ChatQueue()
     dp = Dispatcher(
         config=config,
         store=store if store is not None else InMemoryReportStore(),
         answerer=answerer if answerer is not None else HintAnswerer(),
         max_upload_bytes=max_upload_bytes,
+        restaurant=restaurant,
+        cards=Debouncer(queue, card_delay),
     )
     dp.errors.register(on_error)
     access = AllowListMiddleware(allowed_user_ids)
     dp.message.outer_middleware(access)
-    dp.message.outer_middleware(FileQueueMiddleware())  # после доступа: чужих в очередь не ставим
+    dp.message.outer_middleware(FileQueueMiddleware(queue))  # после доступа: чужих не ставим
     dp.callback_query.outer_middleware(access)
     dp.include_router(build_router())
     return dp
@@ -88,6 +101,8 @@ async def run_polling(settings: AppSettings) -> None:  # pragma: no cover — с
         config=load_config(settings.summary_config),
         allowed_user_ids=settings.allowed_user_ids,
         max_upload_bytes=settings.max_upload_bytes,
+        restaurant=settings.bot_restaurant,
+        card_delay=CARD_DELAY,
     )
     try:
         # Первый запрос к Telegram: если сети нет или токен неверный, ошибка будет здесь,

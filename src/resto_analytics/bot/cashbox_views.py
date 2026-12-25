@@ -17,8 +17,6 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from resto_analytics.bot import format as fmt
 from resto_analytics.bot.cash_views import balance_block
 from resto_analytics.bot.views import TO_SUMMARY, View
-from resto_analytics.domain.cashbox import CashboxDetails
-from resto_analytics.domain.cashflow import Direction
 from resto_analytics.domain.money import ZERO
 from resto_analytics.reports.cashbox import CashboxSummary
 
@@ -60,7 +58,6 @@ def cashbox_overview_view(
     summary: CashboxSummary,
     report_id: int,
     *,
-    dish_report_matches: bool = False,
     back: CallbackData | None = None,
 ) -> View:
     """back — куда ведёт «« К сводке» (касса, открытая из «Сводки» папки)."""
@@ -75,7 +72,7 @@ def cashbox_overview_view(
     else:
         lines.append(f"Приход {fmt.money(s.income)} · расход {fmt.money(s.expense)}")
     lines += _real_lines(s)
-    lines += _bills_lines(s, dish_report_matches=dish_report_matches)
+    lines += _bills_lines(s)
     lines += _expense_lines(s)
     lines += [f"⚠️ {issue.kind.label}: {fmt.money(issue.amount)}" for issue in s.issues]
     return View("\n".join(lines), _overview_keyboard(s, report_id, back))
@@ -98,7 +95,7 @@ def _real_lines(s: CashboxSummary) -> list[str]:
     return lines
 
 
-def _bills_lines(s: CashboxSummary, *, dish_report_matches: bool) -> list[str]:
+def _bills_lines(s: CashboxSummary) -> list[str]:
     if not s.bills_paid:
         return []
     paid = f"Гости заплатили по счетам {fmt.money(s.bills_paid)}"
@@ -110,11 +107,6 @@ def _bills_lines(s: CashboxSummary, *, dish_report_matches: bool) -> list[str]:
     lines = ["", paid]
     if s.departments:
         lines.append(" · ".join(f"{escape(d.name)} {fmt.money(d.amount)}" for d in s.departments))
-    if dish_report_matches:
-        lines.append("✓ продажи по отделам совпадают с «Отчетом по блюдам» — это один период")
-        lines.append(
-            "<i>Пришлите «Отчет по блюдам» ещё раз — подпишу его сводку этим периодом.</i>"
-        )
     return lines
 
 
@@ -171,27 +163,6 @@ def cashbox_view_for(action: BoxAction, summary: CashboxSummary, report_id: int)
     if action is BoxAction.EXPENSES:
         return expenses_view(summary, report_id)
     return cashbox_overview_view(summary, report_id)
-
-
-def details_saved_text(
-    details: CashboxDetails, *, applied: bool, collection: Decimal = ZERO
-) -> str:
-    """Ответ на выгрузку «Расходы». collection — инкассация среди её статей."""
-    if details.direction is Direction.IN:
-        return INCOMES_NOT_NEEDED
-    period = details.meta.period_label or "без периода"
-    head = (
-        f"<b>📤 Расходы сохранены</b> ({escape(period)}): "
-        f"{fmt.plural(len(details.articles), ARTICLE_FORMS)}, {fmt.money(details.total)}."
-    )
-    if collection:
-        head += (
-            f"\nИз них {fmt.money(collection)} — инкассация (вывезли на счёт, это не расход): "
-            f"реально ушло {fmt.money(details.total - collection)}."
-        )
-    if applied:
-        return head + "\nСтатьи в сводке кассы теперь точные — без переводов между кассами."
-    return head + "\nПришлите «Отчет по кассе» за этот же период — покажу всё вместе."
 
 
 ARTICLE_FORMS = ("статья", "статьи", "статей")

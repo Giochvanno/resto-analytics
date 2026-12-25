@@ -19,7 +19,7 @@ from resto_analytics.bot import format as fmt
 from resto_analytics.config import SummaryConfig
 from resto_analytics.domain.cashbox import CashboxDetails, CashboxReport
 from resto_analytics.domain.cashflow import Direction
-from resto_analytics.domain.menu import Menu
+from resto_analytics.domain.menu import Menu, fold_name
 from resto_analytics.domain.models import ReportMeta, SalesReport
 from resto_analytics.parsing.registry import ALISA
 from resto_analytics.reports.cashbox import build_cashbox_summary, usable_details
@@ -189,6 +189,13 @@ def build_folder_report(folder: Folder, config: SummaryConfig) -> FolderReport:
     notes: list[str] = []
     if sales is not None:
         if menu is not None and needs_menu(sales):
+            sold = {fold_name(line.item) for line in sales.lines}
+            doubtful = tuple(name for name in menu.ambiguous if name in sold)
+            if doubtful:
+                notes.append(
+                    f"В «Блюдах» одно название в разных категориях: {_names(doubtful)} — "
+                    "беру первую категорию."
+                )
             joined = apply_menu(sales, menu, point=folder.restaurant)
             sales = joined.report
             if joined.missing:

@@ -10,25 +10,18 @@ from html import unescape
 from pathlib import Path
 
 import pytest
-from aiogram import Bot, Dispatcher
-from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
 from fastapi.testclient import TestClient
 from openpyxl import Workbook, load_workbook
 
 from resto_analytics.bot import format as fmt
-from resto_analytics.bot.app import create_dispatcher
-from resto_analytics.bot.handlers import STALE
-from resto_analytics.bot.store import InMemoryReportStore
 from resto_analytics.bot.views import (
     Action,
     Nav,
     groups_view,
-    menu_saved_text,
     overview_view,
     point_view,
 )
 from resto_analytics.cli import EXIT_BAD_INPUT, EXIT_OK, main
-from resto_analytics.config import SummaryConfig
 from resto_analytics.domain.menu import Menu
 from resto_analytics.domain.models import SalesReport
 from resto_analytics.export.excel import write_summary_xlsx
@@ -52,16 +45,6 @@ from tests.factories import (
     make_alisa_menu_xlsx,
     make_alisa_sales_xlsx,
     make_iiko_xlsx,
-)
-from tests.telegram_fakes import (
-    CHAT,
-    OWNER,
-    FakeSession,
-    callback_update,
-    document_update,
-    feed,
-    make_bot,
-    run,
 )
 
 SALES = make_alisa_sales_xlsx()
@@ -231,104 +214,7 @@ def test_plural(count: int, expected: str) -> None:
     assert fmt.plural(count, ("блюдо", "блюда", "блюд")) == expected
 
 
-def test_menu_saved_text(menu: Menu) -> None:
-    text = plain(menu_saved_text(menu, ("Подарочный сертификат",)))
-    assert text.startswith("📋 Список блюд сохранён: 8 блюд, 8 категорий, склады: Бар, Кухня.")
-    assert "Одинаковые названия в разных категориях (1): соус сырный — беру первую." in text
-    assert "⚠️ Нет в списке блюд (1): Подарочный сертификат" in text
-    many = plain(menu_saved_text(menu, tuple(f"Блюдо {n}" for n in range(8))))
-    assert "Блюдо 4 и ещё 3" in many
-
-
 # ---------- бот целиком ----------
-
-
-class AlisaBot:
-    def __init__(self) -> None:
-        self.session = FakeSession()
-        self.store = InMemoryReportStore()
-        self.dp: Dispatcher = create_dispatcher(
-            config=SummaryConfig(),
-            allowed_user_ids=frozenset({OWNER.id}),
-            max_upload_bytes=1024 * 1024,
-            store=self.store,
-        )
-        self.bot: Bot = make_bot(self.session)
-        self._files = 0
-
-    def upload(self, data: bytes, name: str = "report.xlsx") -> None:
-        self._files += 1
-        file_id = f"f{self._files}"
-        self.session.files[file_id] = data
-        run(feed(self.dp, self.bot, document_update(file_id, name)))
-
-    def press(self, data: str) -> None:
-        run(feed(self.dp, self.bot, callback_update(data)))
-
-    def replies(self) -> list[str]:
-        return [plain(m.text) for m in self.session.sent(SendMessage)]
-
-    @property
-    def report_id(self) -> int:
-        stored = self.store.get(CHAT.id)
-        assert stored is not None
-        return stored.report_id
-
-
-@pytest.fixture
-def bot_env() -> Iterator[AlisaBot]:
-    return AlisaBot()  # type: ignore[return-value]
-
-
-def test_report_first_then_menu(bot_env: AlisaBot) -> None:
-    bot_env.upload(SALES)
-    first_id = bot_env.report_id
-    assert "пришлите выгрузку «Блюда" in bot_env.replies()[-1]
-
-    bot_env.upload(MENU_FILE, "Блюда.xlsx")
-    saved, overview = bot_env.replies()[-2:]
-    assert saved.startswith("📋 Список блюд сохранён: 8 блюд")
-    assert "Нет в списке блюд (1): Подарочный сертификат" in saved
-    assert "Бар и кухня" in overview
-    assert bot_env.report_id != first_id
-
-    bot_env.press(Nav(action=Action.GROUPS, report_id=first_id).pack())
-    assert bot_env.session.sent(AnswerCallbackQuery)[-1].text == STALE
-
-
-def test_menu_first_then_reports(bot_env: AlisaBot) -> None:
-    bot_env.upload(MENU_FILE, "Блюда.xlsx")
-    assert bot_env.replies() == [
-        plain(menu_saved_text(read_menu(MENU_FILE))),
-    ]
-    bot_env.upload(SALES)
-    overview = bot_env.replies()[-1]
-    assert "ПИВО 150 тыс" in overview
-    bot_env.press(Nav(action=Action.POINT, report_id=bot_env.report_id, index=0).pack())
-    edited = plain(bot_env.session.sent(EditMessageText)[-1].text)
-    assert edited.startswith("Бар и кухня · 346 тыс")
-    bot_env.upload(SALES)  # меню запомнено и для следующих отчётов
-    assert "ПИВО 150 тыс" in bot_env.replies()[-1]
-
-
-def test_menu_after_iiko_report_does_not_redraw(bot_env: AlisaBot) -> None:
-    bot_env.upload(make_iiko_xlsx(SAMPLE_LINES))
-    before = len(bot_env.replies())
-    bot_env.upload(MENU_FILE, "Блюда.xlsx")
-    assert len(bot_env.replies()) == before + 1
-    assert bot_env.replies()[-1].startswith("📋 Список блюд сохранён")
-
-
-def test_menu_is_kept_per_chat_and_evicted() -> None:
-    store = InMemoryReportStore(max_chats=1)
-    m = read_menu(MENU_FILE)
-    store.save_menu(1, m)
-    store.save_menu(2, m)
-    assert store.get_menu(1) is None
-    assert store.get_menu(2) is m
-
-
-# ---------- Excel ----------
 
 
 def test_excel_for_one_restaurant(joined: SalesSummary) -> None:

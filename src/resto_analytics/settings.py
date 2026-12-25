@@ -21,6 +21,9 @@ class AppSettings(BaseSettings):
     """Токен Telegram-бота от @BotFather. SecretStr — чтобы не утёк в логи и repr."""
     bot_allowed_users: str = ""
     """Telegram ID через запятую: «123456789, 987654321»."""
+    bot_restaurant: str = ""
+    """Название заведения для папок NEON Alisa: в выгрузках Алисы его нет.
+    Держите его в .env, а не в коде — репозиторий публичный."""
 
     @field_validator("bot_allowed_users")
     @classmethod

@@ -17,12 +17,10 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from resto_analytics.bot import format as fmt
 from resto_analytics.config import MarginBase
-from resto_analytics.domain.menu import Menu
 from resto_analytics.insights import GroupFact, IssueFact, MonthOverview, build_overview
 from resto_analytics.insights.overview import IssueExample
 from resto_analytics.reports.data_checks import IssueKind
 from resto_analytics.reports.group_summary import SalesSummary
-from resto_analytics.reports.menu_join import short_warehouse
 from resto_analytics.reports.points import PointPart
 
 MAX_ITEMS_IN_GROUP = 20
@@ -75,25 +73,26 @@ START_TEXT = (
     "что продаётся лучше всего, бар и кухня, точки сети и что проверить в учёте.\n"
     "• Деньги: «Отчет по кассе» Алисы или «Отчет о движении денежных средств» iiko — "
     "остаток на начало, приход, расход, остаток на конец и куда ушли деньги.\n\n"
-    "Пришлите файл .xlsx. Подробности и Excel — по кнопкам под обзором, "
-    "какие файлы Алисы нужны и в каком порядке — в /help."
+    "Пришлите файл .xlsx. Файлы Алисы складываются в папку за месяц, в любом порядке, "
+    "а сводку по ним я соберу по кнопке. Подробнее — в /help."
 )
 HELP_TEXT = (
     "<b>Как пользоваться</b>\n"
-    "1. В iiko выгрузите в Excel «Отчет о продажах» "
-    "или «Отчет о движении денежных средств».\n"
-    "   В NEON Alisa — «Отчеты → Отчет по блюдам», «Касса → Отчет по кассе» "
-    "и блок «Расходы» с той же страницы (Экспорт → Excel).\n"
-    "2. Перешлите файл сюда.\n"
-    "3. Под обзором есть кнопки: подробности, проверки, Excel.\n\n"
-    "<b>NEON Alisa: в каком порядке</b>\n"
-    "• «Блюда → Блюда → Экспорт → Excel» — один раз: из него категории, бар и кухня.\n"
-    "• «Отчет по кассе», потом «Расходы» — касса с точными статьями.\n"
-    "• «Отчет по блюдам» — после кассы: дат в нём нет, период бот возьмёт из кассы.\n"
-    "В другом порядке тоже работает — бот подскажет, чего не хватает.\n\n"
-    "<b>iiko: обслуживание</b>\n"
-    "Если в отчёте есть обслуживание, доход и коэффициент по умолчанию считаются "
-    "от продаж без него: 10% — плата за работу зала, а не за блюдо."
+    "1. Выгрузите отчёт в Excel и перешлите файл сюда.\n"
+    "2. Под ответом есть кнопки: подробности, проверки, Excel.\n\n"
+    "<b>NEON Alisa: папка за месяц</b>\n"
+    "Файлы одного месяца складываются в папку — в любом порядке, можно пачкой:\n"
+    "• «Касса → Отчет по кассе» — деньги и период;\n"
+    "• «Отчеты → Отчет по блюдам» — продажи и коэффициент;\n"
+    "• «Блюда → Блюда → Экспорт → Excel» — категории, бар и кухня (хватит одного раза);\n"
+    "• блок «Расходы» со страницы отчёта по кассе — точные статьи расходов.\n"
+    "Карточка папки покажет, что в ней лежит и чего не хватает. Нажмите «Сводка» — "
+    "получите один ответ по всем файлам и один Excel. Файлы другого месяца откроют "
+    "новую папку.\n\n"
+    "<b>iiko</b>\n"
+    "«Отчет о продажах», OLAP-отчёт по складам или «Отчет о движении денежных средств» — "
+    "ответ приходит сразу. Если в отчёте есть обслуживание, доход и коэффициент по "
+    "умолчанию считаются от продаж без него: 10% — плата за работу зала, а не за блюдо."
 )
 
 
@@ -420,30 +419,3 @@ def issues_view(summary: SalesSummary, report_id: int) -> View:
 
 def _back(kb: InlineKeyboardBuilder, report_id: int, text: str = "« Назад") -> None:
     kb.button(text=text, callback_data=Nav(action=Action.OVERVIEW, report_id=report_id))
-
-
-# ---------- список блюд NEON Alisa ----------
-
-
-def menu_saved_text(menu: Menu, missing: tuple[str, ...] | None = None) -> str:
-    """Ответ на загрузку «Блюд». missing — блюда последнего отчёта, которых нет в меню."""
-    warehouses = ", ".join(short_warehouse(w) for w in menu.warehouses) or "не указаны"
-    lines = [
-        f"<b>📋 Список блюд сохранён</b>: {fmt.plural(len(menu.items), DISH_FORMS)}, "
-        f"{fmt.plural(len(menu.categories), CATEGORY_FORMS)}, склады: {escape(warehouses)}.",
-        "Теперь «Отчет по блюдам» из Алисы раскладываю по категориям, бару и кухне.",
-    ]
-    if menu.ambiguous:
-        names = ", ".join(menu.ambiguous[:MAX_AMBIGUOUS])
-        lines.append(
-            f"<i>Одинаковые названия в разных категориях ({len(menu.ambiguous)}): "
-            f"{escape(names)} — беру первую.</i>"
-        )
-    if missing:
-        names = ", ".join(missing[:MAX_AMBIGUOUS])
-        more = f" и ещё {len(missing) - MAX_AMBIGUOUS}" if len(missing) > MAX_AMBIGUOUS else ""
-        lines.append(
-            f"⚠️ Нет в списке блюд ({len(missing)}): {escape(names)}{more} — "
-            "они в строке «Нет в меню»."
-        )
-    return "\n".join(lines)

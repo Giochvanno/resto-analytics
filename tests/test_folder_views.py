@@ -36,7 +36,7 @@ from tests.factories import (
     make_alisa_menu_xlsx,
     make_alisa_sales_xlsx,
 )
-from tests.test_alisa_cash_outputs import plain
+from tests.telegram_fakes import plain
 
 CONFIG = SummaryConfig()
 FILES = {
@@ -154,6 +154,7 @@ def test_summary_of_a_full_folder() -> None:
         "\n"
         "⚠️ Проверить\n"
         "• нет себестоимости: Подарочный сертификат\n"
+        "• В «Блюдах» одно название в разных категориях: соус сырный — беру первую категорию.\n"
         "• В «Блюдах» нет: Подарочный сертификат. Их продажи — в группе «Нет в меню»; "
         "если блюда новые, пришлите свежую выгрузку «Блюда»."
     )
